@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Homestead</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #111; color: #eee; font: 15px/1.4 system-ui, sans-serif; overflow: hidden; }
+  canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
+  .screen { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; }
+  .screen[hidden], [hidden] { display: none !important; }
+  .card { background: #1c1f1c; border: 1px solid #3a4a3a; border-radius: 10px; padding: 24px 28px; min-width: 420px; max-width: 560px; }
+  h1 { margin: 0 0 4px; font-weight: 600; letter-spacing: .02em; }
+  .muted { color: #9a9; font-size: 13px; }
+  button { background: #2e4a2e; color: #eee; border: 1px solid #4a6a4a; border-radius: 6px; padding: 6px 12px; cursor: pointer; font: inherit; }
+  button:hover, button:focus-visible { background: #3b5e3b; outline: 2px solid #8c8; }
+  .slot { display: flex; gap: 8px; align-items: center; justify-content: space-between; padding: 8px 0; border-bottom: 1px solid #2a332a; }
+  label { display: block; margin: 8px 0 2px; }
+  input, select { background: #111; color: #eee; border: 1px solid #4a6a4a; border-radius: 4px; padding: 4px 6px; font: inherit; }
+  #hud { position: fixed; inset: 0; pointer-events: none; text-shadow: 0 1px 2px #000; }
+  #cross { position: absolute; left: 50%; top: 50%; width: 4px; height: 4px; margin: -2px; border-radius: 50%; background: #fffa; }
+  #prompt { position: absolute; bottom: 18%; width: 100%; text-align: center; font-size: 17px; }
+  #toolbar { position: absolute; right: 18px; bottom: 14px; text-align: right; }
+  #inspect, #watch { position: absolute; background: #000a; padding: 10px 14px; border-radius: 8px; white-space: pre-line; }
+  #inspect { left: calc(50% + 24px); top: calc(50% + 24px); }
+  #watch { left: 18px; bottom: 14px; min-width: 220px; border: 2px solid #555; border-radius: 18px; }
+  #spray { position: absolute; top: 14px; width: 100%; text-align: center; font-size: 18px; }
+  #toast { position: absolute; top: 50px; width: 100%; text-align: center; }
+  #toast div { display: inline-block; background: #000b; padding: 8px 14px; border-radius: 8px; max-width: 60%; }
+  #lapse { position: absolute; bottom: 30%; left: 50%; transform: translateX(-50%); background: #000a; padding: 10px 16px; border-radius: 8px; text-align: center; }
+  #lapse progress { width: 260px; }
+  .worst { color: #f99; }
+  #reveal { position: fixed; inset: 0; background: #000c; display: flex; align-items: center; justify-content: center; }
+  #loading { background: radial-gradient(ellipse at 50% 30%, #2a3a24, #0c100b 70%); flex-direction: column; }
+  #loading h1 { font-size: 44px; letter-spacing: .08em; font-weight: 300; }
+  #loading progress { width: min(420px, 70vw); height: 8px; accent-color: #8c8; margin: 18px 0 8px; }
+  #loadtip { max-width: 520px; text-align: center; margin-top: 28px; color: #bcb; }
+  #menu .big { display: block; width: 100%; margin: 8px 0; padding: 10px; font-size: 17px; text-align: left; }
+  #pause { position: fixed; inset: 0; background: #0009; backdrop-filter: blur(6px); display: flex; align-items: center; justify-content: center; }
+  #pause .card { max-width: 720px; width: 80vw; max-height: 86vh; overflow: auto; }
+  #pausetabs { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
+  #pausetabs button[aria-selected=true] { background: #5a8a5a; }
+  .keys td { padding: 4px 8px; border-bottom: 1px solid #2a332a; vertical-align: top; } .keys td:first-child { color: #9c9; white-space: nowrap; }
+  .grid { display: grid; grid-template-columns: repeat(4, auto); gap: 2px 14px; }
+  #lookhint { position: absolute; top: 58%; width: 100%; text-align: center; font-size: 18px; }
+  #lookhint span, #lookhint:not(:empty) { }
+  #status { position: absolute; right: 18px; top: 14px; }
+  #heat { position: absolute; inset: 0; opacity: 0; background: radial-gradient(ellipse at center, transparent 45%, #ff7a1866 100%); transition: opacity 1s; }
+  #subs { position: absolute; bottom: 8%; width: 100%; text-align: center; font-size: 16px; color: #ffe; }
+</style>
+</head>
+<body>
+<canvas id="c" tabindex="0" aria-label="Homestead game view"></canvas>
+
+<div class="screen" id="loading"><h1>HOMESTEAD</h1><progress id="loadbar" max="1" value="0"></progress><div id="loadmsg" class="muted" role="status">Checking WebGPU…</div><div id="loadtip"></div></div>
+
+<div class="screen" id="unsupported" hidden><div class="card">
+  <h1>WebGPU needed</h1>
+  <p>Homestead renders with WebGPU, which this browser or GPU does not provide. Try a current Chrome, Edge, Brave, Firefox (Windows/macOS) or Safari.</p>
+  <p class="muted">On Linux Chromium browsers you may need to enable <code>chrome://flags/#enable-unsafe-webgpu</code> and Vulkan.</p>
+</div></div>
+
+<div class="screen" id="menu" hidden><div class="card">
+  <h1>Homestead</h1>
+  <p class="muted">A 2-acre semi-rural lot that remembers everything you do to it.</p>
+  <button class="big" id="continue" hidden>Continue<br><span class="muted" id="continueinfo"></span></button>
+  <button class="big" id="newgamebtn">New game</button>
+  <button class="big" id="cpbtn">Checkpoints</button>
+  <p><button id="importbtn">Import save</button> <button id="exportcur" hidden>Export save</button></p>
+  <p class="muted">Click the game view to look around with the mouse · Esc pauses · weather data by <a href="https://open-meteo.com/" style="color:#9c9">Open-Meteo.com</a> (CC BY 4.0).</p>
+</div></div>
+
+<div class="screen" id="checkpoints" hidden><div class="card">
+  <h1>Checkpoints</h1>
+  <div id="cplist"></div>
+  <p><button id="cpback">Back</button></p>
+</div></div>
+
+<div class="screen" id="newgame" hidden><div class="card">
+  <h1>New homestead</h1>
+  <form id="ngform">
+    <label><input type="radio" name="mode" value="0" checked> Realistic: today's date, real local weather</label>
+    <label><input type="radio" name="mode" value="1"> Set: pick date and climate</label>
+    <div id="realopts">
+      <label for="city">City</label>
+      <input id="city" placeholder="e.g. York" autocomplete="off"> <button type="button" id="geo">Use my location</button>
+    </div>
+    <div id="setopts" hidden>
+      <label for="preset">Climate</label>
+      <select id="preset"><option value="0">Temperate oceanic</option><option value="1">Humid continental</option><option value="2">Mediterranean</option><option value="3">Semi-arid</option><option value="4">Subtropical</option></select>
+      <label for="date">Start date</label><input id="date" type="date">
+    </div>
+    <label for="difficulty">Difficulty</label>
+    <select id="difficulty"><option value="0">Zen — no money, no fines</option><option value="1" selected>Homeowner — budget, reminders, then fines</option><option value="2">Hardcore — tight budget, strict</option></select>
+    <label for="dogname">Your dog</label>
+    <input id="dogname" placeholder="Name" maxlength="20" value="Biscuit"> <select id="breed"><option value="0">Labrador</option><option value="1">Golden Retriever</option><option value="2">Border Collie</option><option value="3">German Shepherd</option><option value="4">Beagle</option><option value="5">Rescue mix</option></select>
+    <p id="ngerr" class="worst" role="alert"></p>
+    <button type="submit">Move in</button> <button type="button" id="ngback">Back</button>
+  </form>
+</div></div>
+
+<div id="hud" hidden>
+  <div id="cross"></div>
+  <div id="spray"></div>
+  <div id="toast"></div>
+  <div id="prompt" role="status"></div>
+  <div id="inspect" hidden></div>
+  <div id="watch" hidden></div>
+  <div id="toolbar"></div>
+  <div id="status"></div>
+  <div id="lookhint" hidden></div>
+  <div id="heat"></div>
+  <div id="subs" aria-live="polite"></div>
+  <div id="lapse" hidden><div id="lapsetxt">Sleeping…</div><progress id="lapsebar" max="1"></progress><div class="muted">Any key skips</div></div>
+</div>
+
+<div id="phone" hidden role="dialog" aria-label="Phone"></div>
+
+<div id="pause" hidden role="dialog" aria-label="Paused"><div class="card">
+  <h1>Paused</h1>
+  <nav id="pausetabs"></nav>
+  <div id="pausebody"></div>
+  <p><button id="cpsave">Save checkpoint</button></p>
+</div></div>
+
+<div id="reveal" hidden role="dialog" aria-label="Find"><div class="card"><h1>A find</h1><p id="revealtxt"></p><p class="muted">Added to the memory board.</p><button id="revealok">Dismiss</button></div></div>
+
+<script type="module" src="./main.js"></script>
+</body>
+</html>

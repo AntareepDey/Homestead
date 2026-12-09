@@ -1,0 +1,1600 @@
+// ---------- shared types, noise, BRDF, encoding ----------
+struct U {
+  vp: mat4x4<f32>,
+  ivp: mat4x4<f32>,
+  light_vp0: mat4x4<f32>,
+  light_vp1: mat4x4<f32>,
+  cam: vec4<f32>,      // xyz camera, w time (s)
+  light: vec4<f32>,    // xyz toward the active light (sun, or moon at night), w 1 = sun
+  light_rad: vec4<f32>,// rgb radiance of the active light at ground level, w sky scale (sun illuminance)
+  sun: vec4<f32>,      // xyz true sun direction (sky), w cloud cover 0-1
+  fog: vec4<f32>,      // x density, y height falloff, z rain mm/h, w ground wetness
+  env: vec4<f32>,      // x snow cm, y dormancy 0-1, z wind km/h, w box count
+  grass: vec4<f32>,    // xy grass cull origin (cells), z game minutes since epoch, w quality 0-2
+  player: vec4<f32>,   // xyz feet, w trample radius
+  screen: vec4<f32>,   // internal w, h, 1/w, 1/h
+  misc: vec4<f32>,     // x cascade0 radius, y cascade1 radius, z night 0-1, w lights-on 0-1
+  frame: vec4<f32>,    // x frame index (temporal noise), y puddle level, z unused, w real seconds
+  fx: vec4<f32>,       // x frost 0-1, y frost melt progress, z missed-spot overlay, w mean snow cm
+  wind: vec4<f32>,     // xy direction the wind blows toward (x east, y = world z), z speed km/h, w game seconds (clouds)
+  season: vec4<f32>,   // x autumn colour, y leaves on trees 0-1, z blossom, w plant damage
+  dig: vec4<f32>,      // open dig site rectangle x0, z0, x1, z1 (x1 < x0: none)
+};
+struct GBox { mn: vec4<f32>, mx: vec4<f32>, col: vec4<f32> }; // mn.w = material
+
+const PI: f32 = 3.14159265;
+const NEAR: f32 = 0.05;
+const FAR: f32 = 3000.0;
+
+// PCG integer hash: no visible patterns at large coordinates (unlike fract(sin) hashes)
+fn pcg(v: u32) -> u32 { let s = v * 747796405u + 2891336453u; let w = ((s >> ((s >> 28u) + 4u)) ^ s) * 277803737u; return (w >> 22u) ^ w; }
+fn hashu(a: u32, b: u32, c: u32) -> f32 { return f32(pcg(a ^ pcg(b ^ pcg(c)))) / 4294967295.0; }
+fn hash2(p: vec2<f32>) -> f32 { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+fn hash3(p: vec3<f32>) -> f32 { return fract(sin(dot(p, vec3(127.1, 311.7, 74.7))) * 43758.5453); }
+fn hash22(p: vec2<f32>) -> vec2<f32> { return vec2(hash2(p), hash2(p + vec2(17.31, 9.17))); }
+fn vnoise(p: vec2<f32>) -> f32 {
+  let i = floor(p); let f = fract(p); let s = f * f * (3.0 - 2.0 * f);
+  return mix(mix(hash2(i), hash2(i + vec2(1.0, 0.0)), s.x), mix(hash2(i + vec2(0.0, 1.0)), hash2(i + vec2(1.0, 1.0)), s.x), s.y);
+}
+fn fbm(p: vec2<f32>) -> f32 {
+  var a = 0.5; var q = p; var s = 0.0;
+  for (var i = 0; i < 4; i++) { s += a * vnoise(q); q = q * 2.03 + vec2(1.7, 9.2); a *= 0.5; }
+  return s;
+}
+fn fbm2(p: vec2<f32>) -> f32 { return 0.65 * vnoise(p) + 0.35 * vnoise(p * 2.1 + 3.7); }
+// cellular noise: distance to nearest feature point
+fn voronoi(p: vec2<f32>) -> vec2<f32> {
+  let i = floor(p); let f = fract(p);
+  var d1 = 8.0; var id = 0.0;
+  for (var y = -1; y <= 1; y++) {
+    for (var x = -1; x <= 1; x++) {
+      let g = vec2(f32(x), f32(y));
+      let o = hash22(i + g);
+      let r = g + o - f;
+      let d = dot(r, r);
+      if d < d1 { d1 = d; id = hash2(i + g); }
+    }
+  }
+  return vec2(sqrt(d1), id);
+}
+fn srgb(c: vec3<f32>) -> vec3<f32> { return pow(max(c, vec3(0.0)), vec3(2.2)); }
+fn luma(c: vec3<f32>) -> f32 { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
+fn sat(x: f32) -> f32 { return clamp(x, 0.0, 1.0); }
+
+// octahedral normal encoding for the G-buffer
+fn oct_wrap(v: vec2<f32>) -> vec2<f32> { return (1.0 - abs(v.yx)) * select(vec2(-1.0), vec2(1.0), v >= vec2(0.0)); }
+fn oct_enc(n: vec3<f32>) -> vec2<f32> {
+  var p = n.xy / (abs(n.x) + abs(n.y) + abs(n.z));
+  if n.z < 0.0 { p = oct_wrap(p); }
+  return p;
+}
+fn oct_dec(e: vec2<f32>) -> vec3<f32> {
+  var n = vec3(e, 1.0 - abs(e.x) - abs(e.y));
+  if n.z < 0.0 { n = vec3(oct_wrap(n.xy), n.z); }
+  return normalize(n);
+}
+
+// ---------- physically based shading (GGX / Smith / Schlick, as in UE4) ----------
+fn d_ggx(nh: f32, a: f32) -> f32 { let a2 = a * a; let d = nh * nh * (a2 - 1.0) + 1.0; return a2 / (PI * d * d); }
+fn v_smith(nv: f32, nl: f32, a: f32) -> f32 {
+  let a2 = a * a;
+  let gv = nl * sqrt(nv * nv * (1.0 - a2) + a2);
+  let gl = nv * sqrt(nl * nl * (1.0 - a2) + a2);
+  return 0.5 / max(gv + gl, 1e-5);
+}
+fn f_schlick(f0: vec3<f32>, vh: f32) -> vec3<f32> { return f0 + (1.0 - f0) * pow(1.0 - vh, 5.0); }
+fn fresnel(c: f32, f0: f32) -> f32 { return f0 + (1.0 - f0) * pow(1.0 - sat(c), 5.0); }
+// Karis' analytic fit of the split-sum environment BRDF
+fn env_brdf(f0: vec3<f32>, rough: f32, nv: f32) -> vec3<f32> {
+  let c0 = vec4(-1.0, -0.0275, -0.572, 0.022);
+  let c1 = vec4(1.0, 0.0425, 1.04, -0.04);
+  let r = rough * c0 + c1;
+  let a004 = min(r.x * r.x, exp2(-9.28 * nv)) * r.x + r.y;
+  let ab = vec2(-1.04, 1.04) * a004 + r.zw;
+  return f0 * ab.x + ab.y;
+}
+/// Direct light: returns (diffuse + specular) * N.L, to be multiplied by radiance and visibility.
+fn brdf_direct(alb: vec3<f32>, f0: vec3<f32>, rough: f32, n: vec3<f32>, v: vec3<f32>, l: vec3<f32>) -> vec3<f32> {
+  let h = normalize(l + v);
+  let nl = sat(dot(n, l)); let nv = max(dot(n, v), 1e-4); let nh = sat(dot(n, h)); let vh = sat(dot(v, h));
+  let a = max(rough * rough, 0.002);
+  let f = f_schlick(f0, vh);
+  let spec = d_ggx(nh, a) * v_smith(nv, nl, a) * f;
+  return ((1.0 - f) * alb / PI + spec) * nl;
+}
+
+// ---------- AgX tone mapping (Blender default view transform) ----------
+fn agx(col: vec3<f32>) -> vec3<f32> {
+  let inset = mat3x3<f32>(vec3(0.842479, 0.0423282, 0.0423757), vec3(0.0784336, 0.878469, 0.0784336), vec3(0.0792237, 0.0791661, 0.879143));
+  let outset = mat3x3<f32>(vec3(1.196879, -0.0528969, -0.0529716), vec3(-0.0980209, 1.151903, -0.0980435), vec3(-0.0990297, -0.0989612, 1.151074));
+  var v = inset * max(col, vec3(1e-10));
+  v = clamp(log2(v), vec3(-12.47393), vec3(4.026069));
+  v = (v + 12.47393) / 16.49999;
+  let x2 = v * v; let x4 = x2 * x2;
+  v = 15.5 * x4 * x2 - 40.14 * x4 * v + 31.96 * x4 - 6.868 * x2 * v + 0.4298 * x2 + 0.1191 * v - 0.00232;
+  // gentle "punchy" look: a touch more saturation and contrast
+  let l = luma(v);
+  v = mix(vec3(l), v, 1.12);
+  v = pow(max(v, vec3(0.0)), vec3(1.08));
+  return clamp(outset * v, vec3(0.0), vec3(1.0));
+}
+
+// ---------- atmosphere (Hillaire 2020 constants, metres) ----------
+const R_GROUND: f32 = 6360000.0;
+const R_TOP: f32 = 6460000.0;
+const RAY_S = vec3(5.802e-6, 13.558e-6, 33.1e-6);
+const MIE_S: f32 = 3.996e-6;
+const MIE_E: f32 = 4.44e-6;
+const OZONE = vec3(0.65e-6, 1.881e-6, 0.085e-6);
+fn atmo_ext(h: f32) -> vec3<f32> {
+  let r = exp(-h / 8000.0); let m = exp(-h / 1200.0);
+  let o = max(0.0, 1.0 - abs(h - 25000.0) / 15000.0);
+  return RAY_S * r + vec3(MIE_E * m) + OZONE * o;
+}
+fn ray_sphere_far(ro: vec3<f32>, rd: vec3<f32>, r: f32) -> f32 {
+  let b = dot(ro, rd); let c = dot(ro, ro) - r * r;
+  let d = b * b - c;
+  if d < 0.0 { return -1.0; }
+  return -b + sqrt(d);
+}
+fn ray_sphere_near(ro: vec3<f32>, rd: vec3<f32>, r: f32) -> f32 {
+  let b = dot(ro, rd); let c = dot(ro, ro) - r * r;
+  let d = b * b - c;
+  if d < 0.0 { return -1.0; }
+  return -b - sqrt(d);
+}
+fn atmo_transmittance(p: vec3<f32>, l: vec3<f32>) -> vec3<f32> {
+  if ray_sphere_near(p, l, R_GROUND) > 0.0 { return vec3(0.0); }
+  let t = ray_sphere_far(p, l, R_TOP);
+  let dt = t / 6.0;
+  var od = vec3(0.0);
+  for (var i = 0; i < 6; i++) {
+    let q = p + l * (f32(i) + 0.5) * dt;
+    od += atmo_ext(length(q) - R_GROUND) * dt;
+  }
+  return exp(-od);
+}
+fn phase_ray(c: f32) -> f32 { return 3.0 / (16.0 * PI) * (1.0 + c * c); }
+fn phase_hg(c: f32, g: f32) -> f32 { let g2 = g * g; return (1.0 - g2) / (4.0 * PI * pow(1.0 + g2 - 2.0 * g * c, 1.5)); }
+/// In-scattered radiance for a unit-illuminance sun, single scattering plus a multiple-scattering term.
+fn atmo_scatter(ro: vec3<f32>, rd: vec3<f32>, sun: vec3<f32>) -> vec3<f32> {
+  var tmax = ray_sphere_far(ro, rd, R_TOP);
+  let tg = ray_sphere_near(ro, rd, R_GROUND);
+  if tg > 0.0 { tmax = tg; }
+  tmax = min(tmax, 300000.0);
+  let n = 20;
+  var T = vec3(1.0); var L = vec3(0.0);
+  let c = dot(rd, sun);
+  let pr = phase_ray(c); let pm = phase_hg(c, 0.8);
+  var t0 = 0.0;
+  for (var i = 0; i < n; i++) {
+    // quadratic step distribution: dense near the camera
+    let t1 = tmax * pow((f32(i) + 1.0) / f32(n), 2.0);
+    let dt = t1 - t0;
+    let q = ro + rd * (t0 + dt * 0.5);
+    t0 = t1;
+    let h = length(q) - R_GROUND;
+    let ext = atmo_ext(h);
+    let sr = RAY_S * exp(-h / 8000.0); let sm = MIE_S * exp(-h / 1200.0);
+    let ts = atmo_transmittance(q, sun);
+    let ms = (sr + vec3(sm)) * 0.25 * sat(sun.y * 4.0 + 0.3) * vec3(0.6, 0.75, 1.0); // cheap multiple scattering
+    let s = (sr * pr + vec3(sm * pm)) * ts + ms * 0.08;
+    let st = exp(-ext * dt);
+    L += T * s * (1.0 - st) / max(ext, vec3(1e-9));
+    T *= st;
+  }
+  return L;
+}
+// ---------- scene bindings ----------
+@group(0) @binding(0) var<uniform> u: U;
+@group(0) @binding(1) var turf: texture_2d<u32>;
+@group(0) @binding(2) var samp: sampler;
+@group(0) @binding(3) var<storage, read> boxes: array<GBox>;
+@group(0) @binding(4) var sunvis: texture_2d<f32>;
+@group(0) @binding(5) var shadow_map: texture_depth_2d_array;
+@group(0) @binding(6) var shadow_samp: sampler_comparison;
+@group(0) @binding(7) var sky_lut: texture_2d<f32>;
+@group(0) @binding(8) var<storage, read> sh: array<vec4<f32>, 4>;
+@group(0) @binding(9) var noise3: texture_3d<f32>;
+@group(0) @binding(10) var samp_rep: sampler;
+struct Cascade { vp: mat4x4<f32> };
+@group(0) @binding(11) var<uniform> cascade: Cascade;
+@group(0) @binding(12) var<storage, read_write> sh_out: array<vec4<f32>, 4>;
+@group(0) @binding(21) var car_grime: texture_2d<f32>;
+@group(0) @binding(22) var car_aux: texture_2d<f32>;
+@group(0) @binding(23) var snow_tex: texture_2d<f32>;   // cm / 64 per 10 cm cell
+@group(0) @binding(24) var leaf_tex: texture_2d<f32>;   // litter density / 1.5
+@group(0) @binding(26) var car_water: texture_2d<f32>;  // the 911's film (r = sqrt mm) and dew
+
+fn wind_dir() -> vec2<f32> { return u.wind.xy; }
+/// Snow depth in cm at a ground position (lot grid; the lot-wide mean outside it).
+fn snow_cm(p: vec2<f32>) -> f32 {
+  if p.x < 0.0 || p.y < 0.0 || p.x >= 135.0 || p.y >= 60.0 { return u.fx.w; }
+  return textureSampleLevel(snow_tex, samp, p / vec2(135.0, 60.0), 0.0).r * 64.0;
+}
+fn leaves_at(p: vec2<f32>) -> f32 {
+  if p.x < 0.0 || p.y < 0.0 || p.x >= 135.0 || p.y >= 60.0 { return 0.0; }
+  return textureSampleLevel(leaf_tex, samp, p / vec2(135.0, 60.0), 0.0).r * 1.5;
+}
+/// Rime frost: forms overnight, melts first where the sun reaches (slower over the buried old path).
+fn frost_at(vis: f32, old_path: bool) -> f32 {
+  let melt = sat(u.fx.y * select(1.0, 0.45, old_path));
+  return u.fx.x * (1.0 - vis * melt) * (1.0 - sat(u.fx.y - 1.2));
+}
+fn frosty(c: vec3<f32>, f: f32, wp: vec3<f32>) -> vec3<f32> {
+  let sparkle = step(0.97, hash3(floor(wp * 90.0)));
+  return mix(c, vec3(0.78, 0.82, 0.88) + sparkle * 0.5, f * 0.8);
+}
+
+const SV_MIN = vec2(-15.0, -15.0);
+const SV_SIZE = vec2(165.0, 90.0);
+const SV_RES = vec2(825.0, 450.0);
+const LUT_RES = vec2(128.0, 72.0);
+const CLOUD_BOT: f32 = 1500.0;
+const CLOUD_TOP: f32 = 3200.0;
+
+struct FOut { @location(0) c: vec4<f32>, @location(1) g: vec4<f32>, @location(2) a: vec4<f32> };
+/// colour, normal, reflection weight, roughness, indirect light (for AO in the composite)
+fn fout(c: vec3<f32>, n: vec3<f32>, refl: f32, rough: f32, amb: vec3<f32>) -> FOut {
+  return FOut(vec4(c, 1.0), vec4(oct_enc(n), refl, rough), vec4(amb, 1.0));
+}
+/// Per-pixel noise that changes every frame (golden-ratio sequence) so TAA integrates it away.
+fn tnoise(px: vec2<f32>) -> f32 { return fract(hash2(px) + u.frame.x * 0.6180339); }
+
+// ---------- analytic scene (boxes) for far shadows, AO and reflection fallback ----------
+fn hit_box(ro: vec3<f32>, rd: vec3<f32>, b: GBox) -> vec2<f32> {
+  let r = select(rd, vec3(1e-6), abs(rd) < vec3(1e-6));
+  let t1 = (b.mn.xyz - ro) / r; let t2 = (b.mx.xyz - ro) / r;
+  return vec2(max(max(min(t1.x, t2.x), min(t1.y, t2.y)), min(t1.z, t2.z)), min(min(max(t1.x, t2.x), max(t1.y, t2.y)), max(t1.z, t2.z)));
+}
+fn hit_ell(ro: vec3<f32>, rd: vec3<f32>, b: GBox) -> vec2<f32> {
+  let c = (b.mn.xyz + b.mx.xyz) * 0.5; let h = (b.mx.xyz - b.mn.xyz) * 0.5;
+  let o = (ro - c) / h; let d = rd / h;
+  let a = dot(d, d); let bb = dot(o, d); let cc = dot(o, o) - 1.0;
+  let disc = bb * bb - a * cc;
+  if disc < 0.0 { return vec2(1.0, -1.0); }
+  let sq = sqrt(disc);
+  return vec2((-bb - sq) / a, (-bb + sq) / a);
+}
+fn is_leafy(m: f32) -> bool { return abs(m - 4.0) < 0.5 || abs(m - 7.0) < 0.5; }
+fn hit_any(ro: vec3<f32>, rd: vec3<f32>, b: GBox) -> vec2<f32> {
+  if abs(b.mn.w - 4.0) < 0.5 { return hit_ell(ro, rd, b); }
+  return hit_box(ro, rd, b);
+}
+fn leaf_gap(q: vec3<f32>) -> f32 { return smoothstep(0.55, 0.72, vnoise(q.xz * 1.6 + vec2(q.y * 0.7))); }
+fn analytic_vis(p: vec3<f32>, l: vec3<f32>, seed: vec2<f32>) -> f32 {
+  if l.y <= 0.0 { return 0.0; }
+  let j = (hash22(seed) - 0.5) * 0.03;
+  let rd = normalize(l + vec3(j.x, 0.0, j.y));
+  var vis = 1.0;
+  let nb = u32(u.env.w);
+  for (var i = 0u; i < nb; i++) {
+    let b = boxes[i];
+    let h = hit_any(p, rd, b);
+    if h.x < h.y && h.y > 0.0 {
+      if is_leafy(b.mn.w) { vis *= mix(0.1, 1.0, leaf_gap(p + rd * max(h.x, 0.0))); } else { return 0.0; }
+    }
+  }
+  return vis;
+}
+fn sd_box(p: vec3<f32>, b: GBox) -> f32 {
+  let c = (b.mn.xyz + b.mx.xyz) * 0.5; let h = (b.mx.xyz - b.mn.xyz) * 0.5;
+  let q = abs(p - c) - h;
+  return length(max(q, vec3(0.0))) + min(max(q.x, max(q.y, q.z)), 0.0);
+}
+fn ground_ao(p: vec3<f32>) -> f32 {
+  var ao = 1.0;
+  let nb = u32(u.env.w);
+  for (var i = 0u; i < nb; i++) {
+    let b = boxes[i];
+    var d = max(sd_box(p, b), 0.0);
+    if abs(b.mn.w - 4.0) < 0.5 { let h = (b.mx.xyz - b.mn.xyz) * 0.5; d = max((length((p - (b.mn.xyz + b.mx.xyz) * 0.5) / h) - 1.0) * min(h.x, min(h.y, h.z)), 0.0); }
+    let tall = sat((b.mx.y - p.y) / 2.5) * select(1.0, 0.3, is_leafy(b.mn.w) && b.mn.y > 1.0);
+    ao *= 1.0 - 0.55 * tall * exp(-d * 1.6);
+  }
+  return ao;
+}
+fn sv(p: vec2<f32>) -> vec2<f32> {
+  let uv = (p - SV_MIN) / SV_SIZE;
+  if any(uv < vec2(0.0)) || any(uv > vec2(1.0)) { return vec2(1.0); }
+  return textureSampleLevel(sunvis, samp, uv, 0.0).rg;
+}
+
+// ---------- full-screen helpers ----------
+struct FsOut { @builtin(position) pos: vec4<f32>, @location(0) ndc: vec2<f32> };
+@vertex fn vs_full(@builtin(vertex_index) i: u32) -> FsOut {
+  let p = vec2(f32((i << 1u) & 2u), f32(i & 2u)) * 2.0 - 1.0;
+  return FsOut(vec4(p, 1.0, 1.0), p);
+}
+
+// ---------- atmosphere: sky-view LUT (Hillaire), SH ambient ----------
+fn lut_dir(uv: vec2<f32>) -> vec3<f32> {
+  let s = (uv.y - 0.5) * 2.0;
+  let lat = sign(s) * s * s * PI * 0.5;
+  let az = uv.x * PI + atan2(u.sun.z, u.sun.x);
+  return vec3(cos(lat) * cos(az), sin(lat), cos(lat) * sin(az));
+}
+@fragment fn fs_lut(in: FsOut) -> @location(0) vec4<f32> {
+  let uv = in.pos.xy / LUT_RES;
+  let rd = lut_dir(vec2(uv.x, 1.0 - uv.y));
+  let ro = vec3(0.0, R_GROUND + 2.0, 0.0);
+  return vec4(atmo_scatter(ro, rd, normalize(u.sun.xyz)), 1.0);
+}
+fn sky_uv(rd: vec3<f32>) -> vec2<f32> {
+  let lat = asin(clamp(rd.y, -1.0, 1.0));
+  var d = atan2(rd.z, rd.x) - atan2(u.sun.z, u.sun.x);
+  d = abs(atan2(sin(d), cos(d))) / PI;
+  let v = 0.5 + 0.5 * sign(lat) * sqrt(abs(lat) / (PI * 0.5));
+  return vec2(d, 1.0 - v);
+}
+fn sky_rad(rd: vec3<f32>) -> vec3<f32> {
+  let clear = textureSampleLevel(sky_lut, samp, sky_uv(rd), 0.0).rgb * u.light_rad.w + vec3(0.0006, 0.0009, 0.0018) * u.misc.z;
+  // overcast: a luminance-matched grey dome, brighter overhead
+  let oc = smoothstep(0.45, 0.95, u.sun.w);
+  let eh = luma(u.light_rad.rgb) * max(u.light.y, 0.03);
+  let grey = vec3(0.86, 0.89, 0.93) * eh * 0.1 * (0.5 + 0.5 * sat(rd.y * 2.0 + 0.2));
+  return mix(clear, grey, oc * 0.92);
+}
+// same as sky_rad, usable from the SH compute pass (night term added separately there)
+fn sky_rad_c(rd: vec3<f32>) -> vec3<f32> {
+  let clear = textureSampleLevel(sky_lut, samp, sky_uv(rd), 0.0).rgb * u.light_rad.w;
+  let oc = smoothstep(0.45, 0.95, u.sun.w);
+  let eh = luma(u.light_rad.rgb) * max(u.light.y, 0.03);
+  return mix(clear, vec3(0.86, 0.89, 0.93) * eh * 0.1 * (0.5 + 0.5 * sat(rd.y * 2.0 + 0.2)), oc * 0.92);
+}
+@compute @workgroup_size(1) fn cs_sh() {
+  var c = array<vec3<f32>, 4>(vec3(0.0), vec3(0.0), vec3(0.0), vec3(0.0));
+  let n = 256;
+  var upper = vec3(0.0);
+  for (var i = 0; i < n; i++) {
+    let y = 1.0 - (f32(i) + 0.5) / f32(n);
+    let r = sqrt(1.0 - y * y); let a = f32(i) * 2.39996;
+    let d = vec3(r * cos(a), y, r * sin(a));
+    upper += sky_rad_c(d) * y;
+  }
+  let sky_irr = upper * 2.0 * PI / f32(n);
+  let ground = 0.18 / PI * (u.light_rad.rgb * max(u.light.y, 0.0) + sky_irr);
+  for (var i = 0; i < n; i++) {
+    let y = 1.0 - 2.0 * (f32(i) + 0.5) / f32(n);
+    let r = sqrt(1.0 - y * y); let a = f32(i) * 2.39996;
+    let d = vec3(r * cos(a), y, r * sin(a));
+    var L = ground;
+    if y > 0.0 { L = sky_rad_c(d); }
+    L += vec3(0.0006, 0.0009, 0.0018) * u.misc.z; // moonlit night sky
+    c[0] += L * 0.282095; c[1] += L * 0.488603 * d.y; c[2] += L * 0.488603 * d.z; c[3] += L * 0.488603 * d.x;
+  }
+  let k = 4.0 * PI / f32(n);
+  // real skylight is less saturated than single-scattering Rayleigh (haze, multiple scattering)
+  for (var j = 0; j < 4; j++) { let cc = c[j] * k; sh_out[j] = vec4(mix(vec3(dot(cc, vec3(0.2126, 0.7152, 0.0722))), cc, 0.72), 0.0); }
+}
+/// Diffuse irradiance / PI from the L1 SH of the sky + ground (multiply by albedo).
+fn sh_irr(n: vec3<f32>) -> vec3<f32> {
+  return max(vec3(0.0), sh[0].rgb * 0.282095 + 0.325735 * (sh[1].rgb * n.y + sh[2].rgb * n.z + sh[3].rgb * n.x));
+}
+
+// ---------- clouds ----------
+fn cloud_density(p: vec3<f32>, detail: bool) -> f32 {
+  let h = (p.y - CLOUD_BOT) / (CLOUD_TOP - CLOUD_BOT);
+  if h < 0.0 || h > 1.0 { return 0.0; }
+  let drift = vec3(wind_dir().x, 0.0, wind_dir().y) * u.wind.w * (6.0 + u.env.z * 0.5) * 0.66;
+  let q = (p + drift) * 0.00013;
+  let n = textureSampleLevel(noise3, samp_rep, vec3(q.x, h * 0.35, q.z), 0.0);
+  let cover = u.sun.w;
+  let base = n.r * 0.8 + n.b * 0.2;
+  let grad = sat(h * 6.0) * sat((1.0 - h) * 2.2) * (0.6 + 0.4 * (1.0 - h));
+  var d = sat((base * grad - (0.72 - cover * 0.72)) / (0.3 + cover * 0.2));
+  if cover > 0.7 { d = max(d, (cover - 0.7) * 2.5 * grad * (0.6 + 0.4 * base)); }
+  if detail && d > 0.0 {
+    let dn = textureSampleLevel(noise3, samp_rep, (p + drift * 1.4) * 0.0012, 0.0).g;
+    d = sat(d - (1.0 - dn) * 0.35 * (1.0 - d));
+  }
+  return d * 0.04;
+}
+fn cloud_shadow(p: vec3<f32>) -> f32 {
+  if u.light.y < 0.03 { return 1.0; }
+  let l = u.light.xyz;
+  let t0 = (CLOUD_BOT + 300.0 - p.y) / l.y;
+  let t1 = (CLOUD_BOT + 900.0 - p.y) / l.y;
+  let od = (cloud_density(p + l * t0, false) + cloud_density(p + l * t1, false)) * 500.0;
+  return mix(1.0, exp(-od), 0.92);
+}
+fn clouds(ro: vec3<f32>, rd: vec3<f32>, bg: vec3<f32>, seed: vec2<f32>) -> vec3<f32> {
+  if rd.y < 0.015 || u.sun.w < 0.02 { return bg; }
+  let t0 = (CLOUD_BOT - ro.y) / rd.y;
+  let t1 = min((CLOUD_TOP - ro.y) / rd.y, 60000.0);
+  if t1 <= t0 { return bg; }
+  let steps = select(select(24, 14, u.grass.w < 1.5), 10, u.grass.w < 0.5); // TAA integrates the per-frame jitter
+  let dt = (t1 - t0) / f32(steps);
+  var t = t0 + dt * tnoise(seed);
+  var T = 1.0; var S = vec3(0.0);
+  let l = u.light.xyz;
+  let c = dot(rd, l);
+  let phase = mix(phase_hg(c, 0.65), phase_hg(c, -0.25), 0.3) + 0.04;
+  let amb = sh_irr(vec3(0.0, 1.0, 0.0)) * PI;
+  for (var i = 0; i < steps; i++) {
+    let p = ro + rd * t;
+    let d = cloud_density(p, true);
+    if d > 0.0005 {
+      var od = 0.0;
+      let ls = array<f32, 3>(90.0, 300.0, 800.0);
+      for (var k = 0; k < 3; k++) { od += cloud_density(p + l * ls[k], false) * ls[k] * 0.8; }
+      let beer = exp(-od) ;
+      let powder = 1.0 - exp(-od * 2.0 - d * 40.0);
+      let h = (p.y - CLOUD_BOT) / (CLOUD_TOP - CLOUD_BOT);
+      let lit = (u.light_rad.rgb * phase * beer * mix(1.0, powder, 0.6) * 2.0 + amb * (0.35 + 0.65 * h) * 0.9) * (1.0 - 0.75 * u.misc.z);
+      let st = exp(-d * dt);
+      S += T * lit * (1.0 - st);
+      T *= st;
+      if T < 0.02 { break; }
+    }
+    t += dt;
+  }
+  let haze = 1.0 - exp(-t0 * 0.000035);
+  return mix(bg * T + S, bg, haze);
+}
+
+// ---------- shadows (2 cascades, PCSS-style soft filtering) ----------
+fn cascade_vis(lvp: mat4x4<f32>, layer: i32, p: vec3<f32>, radius: f32, seed: vec2<f32>) -> f32 {
+  let c = lvp * vec4(p, 1.0);
+  let uv = c.xy * vec2(0.5, -0.5) + 0.5;
+  if any(uv < vec2(0.02)) || any(uv > vec2(0.98)) || c.z > 1.0 || c.z < 0.0 { return -1.0; }
+  let texel = 1.0 / 2048.0;
+  let ang = tnoise(seed) * 6.2832;
+  // blocker search: average depth of occluders near the receiver
+  var bsum = 0.0; var bn = 0.0;
+  for (var i = 0; i < 6; i++) {
+    let th = f32(i) * 2.39996 + ang; let r = sqrt((f32(i) + 0.5) / 6.0) * 10.0 * texel;
+    let o = uv + vec2(cos(th), sin(th)) * r;
+    let d = textureLoad(shadow_map, vec2<i32>(clamp(o, vec2(0.0), vec2(0.9999)) * 2048.0), layer, 0);
+    if d < c.z - 0.00025 { bsum += d; bn += 1.0; }
+  }
+  var dz = 0.0;
+  if bn > 0.5 { dz = (c.z - bsum / bn) * 800.0; }  // metres between blocker and receiver
+  let pen = (0.03 + dz * 0.012) / (2.0 * radius);  // penumbra in shadow-map uv
+  let rr = clamp(pen, 1.5 * texel, 24.0 * texel);
+  var s = 0.0;
+  for (var i = 0; i < 8; i++) {
+    let th = f32(i) * 2.39996 + ang; let r = sqrt((f32(i) + 0.5) / 8.0) * rr;
+    s += textureSampleCompareLevel(shadow_map, shadow_samp, uv + vec2(cos(th), sin(th)) * r, layer, c.z - 0.00012);
+  }
+  return s / 8.0;
+}
+/// Cheap 4-tap filtered shadow for dense foliage (grass blades).
+fn shadow_fast(p: vec3<f32>, n: vec3<f32>) -> f32 {
+  if u.light.y <= 0.0 { return 0.0; }
+  let c = u.light_vp0 * vec4(p + n * 0.03, 1.0);
+  let uv = c.xy * vec2(0.5, -0.5) + 0.5;
+  if any(uv < vec2(0.02)) || any(uv > vec2(0.98)) || c.z > 1.0 { return sv(p.xz).r * cloud_shadow(p); }
+  let t = 1.2 / 2048.0;
+  var s = 0.0;
+  for (var i = 0; i < 4; i++) {
+    let o = vec2(select(-t, t, (i & 1) == 1), select(-t, t, i > 1));
+    s += textureSampleCompareLevel(shadow_map, shadow_samp, uv + o, 0, c.z - 0.00012);
+  }
+  return s * 0.25 * cloud_shadow(p);
+}
+fn shadow(p: vec3<f32>, n: vec3<f32>, seed: vec2<f32>) -> f32 {
+  if u.light.y <= 0.0 { return 0.0; }
+  let d = distance(p, u.cam.xyz);
+  if d > 14.0 { return shadow_fast(p + n * (0.02 + d * 0.002), n); } // far: 4-tap filter is indistinguishable
+  let q0 = p + n * (0.02 + d * 0.0015);
+  var v = cascade_vis(u.light_vp0, 0, q0, u.misc.x, seed);
+  if v < 0.0 { v = cascade_vis(u.light_vp1, 1, p + n * (0.08 + d * 0.003), u.misc.y, seed); }
+  if v < 0.0 { v = sv(p.xz).r; }
+  return v * cloud_shadow(p);
+}
+
+// ---------- lighting ----------
+fn fogged(c: vec3<f32>, wp: vec3<f32>) -> vec3<f32> {
+  let dv = wp - u.cam.xyz;
+  let d = length(dv);
+  let rd = dv / max(d, 1e-4);
+  let a = u.fog.x; let b = u.fog.y;
+  let dy = dv.y;
+  var integ = a * exp(-b * u.cam.y) * d;
+  if abs(dy) > 0.01 { integ *= (1.0 - exp(-b * dy)) / (b * dy); }
+  let ext = exp(-integ - d * 0.000012);
+  let skyc = sky_rad(normalize(vec3(rd.x, max(rd.y, 0.03), rd.z)));
+  let sun_in = u.light_rad.rgb * phase_hg(dot(rd, u.light.xyz), 0.72) * 0.6;
+  return c * ext + (skyc + sun_in) * (1.0 - ext);
+}
+struct Mat { alb: vec3<f32>, rough: f32, f0: vec3<f32>, ao: f32 };
+struct Lit { c: vec3<f32>, ind: vec3<f32>, w: f32 };
+/// Full PBR lighting. Smooth surfaces leave their environment reflection to the SSR composite.
+fn shade(m: Mat, n: vec3<f32>, wp: vec3<f32>, vis: f32) -> Lit {
+  let v = normalize(u.cam.xyz - wp);
+  let l = u.light.xyz;
+  let direct = brdf_direct(m.alb, m.f0, m.rough, n, v, l) * u.light_rad.rgb * vis;
+  let nv = max(dot(n, v), 1e-4);
+  let eb = env_brdf(m.f0, m.rough, nv);
+  var ind = m.alb * (1.0 - eb) * sh_irr(n) * m.ao;
+  var w = 0.0;
+  if m.rough < 0.6 { w = luma(eb) * mix(m.ao, 1.0, 0.5); }
+  else { ind += eb * sky_rad(reflect(-v, n)) * mix(0.25, 0.6, sat(n.y)) * m.ao; }
+  return Lit(direct + ind, ind, w);
+}
+fn tbn_bump(n: vec3<f32>, t: vec3<f32>, b: vec3<f32>, g: vec2<f32>) -> vec3<f32> { return normalize(n - t * g.x - b * g.y); }
+
+// ---------- one-bounce analytic reflection (SSR fallback) ----------
+fn ground_alb(p: vec2<f32>) -> vec3<f32> {
+  if p.x >= 0.0 && p.x < 135.0 && p.y >= 0.0 && p.y < 60.0 {
+    let t = textureLoad(turf, vec2<i32>(p * 10.0), 0);
+    if (t.a & 15u) <= 1u { return srgb(vec3(0.17, 0.3, 0.09)); }
+    if (t.a & 15u) == 4u { return srgb(vec3(0.55, 0.54, 0.5)); }
+    return srgb(vec3(0.3, 0.25, 0.18));
+  }
+  if p.x < -2.0 && p.x > -9.0 { return srgb(vec3(0.12)); }
+  return srgb(vec3(0.17, 0.28, 0.1));
+}
+fn trace(ro: vec3<f32>, rd: vec3<f32>) -> vec3<f32> {
+  var tb = 1e9; var bi = -1;
+  let nb = u32(u.env.w);
+  for (var i = 0u; i < nb; i++) {
+    let h = hit_any(ro, rd, boxes[i]);
+    if h.x < h.y && h.x > 0.0 && h.x < tb { tb = h.x; bi = i32(i); }
+  }
+  if bi >= 0 {
+    let b = boxes[bi];
+    let p = ro + rd * tb;
+    let c = (b.mn.xyz + b.mx.xyz) * 0.5; let hs = (b.mx.xyz - b.mn.xyz) * 0.5;
+    let dd = (p - c) / hs; let ad = abs(dd);
+    var n = select(select(vec3(0.0, 0.0, sign(dd.z)), vec3(0.0, sign(dd.y), 0.0), ad.y > ad.z), vec3(sign(dd.x), 0.0, 0.0), ad.x > ad.y && ad.x > ad.z);
+    if abs(b.mn.w - 4.0) < 0.5 { n = normalize(dd / hs); }
+    var alb = srgb(b.col.rgb);
+    if abs(b.mn.w - 9.0) < 0.5 && abs(n.y) < 0.5 && house_window(p, n) { alb = vec3(0.02, 0.025, 0.03); }
+    let vis = select(1.0, sv(p.xz).r, p.y < 1.5) * sat(dot(n, u.light.xyz));
+    return fogged(alb * (u.light_rad.rgb * vis / PI + sh_irr(n)), p);
+  }
+  if rd.y < 0.0 {
+    let p = ro + rd * (-ro.y / rd.y);
+    let s = sv(p.xz);
+    return fogged(ground_alb(p.xz) * (u.light_rad.rgb * s.r * max(u.light.y, 0.0) / PI + sh_irr(vec3(0.0, 1.0, 0.0)) * s.g), p);
+  }
+  // reflections see a cloud-tinted sky (a full cloud march per reflected ray would be noisy and slow)
+  let sk = sky_rad(rd);
+  return mix(sk, vec3(luma(sk)) * 1.1, u.sun.w * 0.6);
+}
+
+// ---------- windows with interior mapping (fake rooms behind the glass) ----------
+fn house_window(p: vec3<f32>, n: vec3<f32>) -> bool {
+  let a = select(p.x, p.z, abs(n.x) > 0.5);
+  let f = fract(a / 4.0);
+  return f > 0.3 && f < 0.75 && ((p.y > 1.2 && p.y < 2.4) || (p.y > 3.4 && p.y < 4.6));
+}
+/// `w`: position in the window (0..1 across, 0..1 up), `d`: view ray into the room (x across, y up, z inward).
+fn interior(w: vec2<f32>, d0: vec3<f32>, size: vec2<f32>, seed: f32) -> vec3<f32> {
+  let rw = size.x + 2.6; let depth = 3.2 + seed * 2.0; let ch = 2.6;
+  let p0 = vec3((w.x - 0.5) * size.x, 0.9 + w.y * size.y, 0.0);
+  let d = normalize(vec3(d0.x, d0.y, max(d0.z, 0.05)));
+  let tx = (select(-rw * 0.5, rw * 0.5, d.x > 0.0) - p0.x) / d.x;
+  let ty = (select(0.0, ch, d.y > 0.0) - p0.y) / d.y;
+  let tz = (depth - p0.z) / d.z;
+  let t = min(tx, min(ty, tz));
+  let h = p0 + d * t;
+  let pal = array<vec3<f32>, 4>(vec3(0.85, 0.8, 0.68), vec3(0.62, 0.7, 0.72), vec3(0.75, 0.72, 0.6), vec3(0.8, 0.66, 0.6));
+  var c = pal[u32(seed * 3.99)];
+  if t == ty {
+    if d.y < 0.0 { c = mix(vec3(0.35, 0.22, 0.12), vec3(0.45, 0.3, 0.17), step(0.5, fract(h.x * 5.0 + floor(h.z * 0.8) * 0.37))); }
+    else { c = vec3(0.92); }
+  } else if t == tz {
+    // furniture and a picture on the back wall
+    if h.y < 0.85 && abs(h.x) < rw * 0.35 { c = mix(vec3(0.25, 0.2, 0.18), vec3(0.3, 0.33, 0.4), seed); }
+    if abs(h.x - (seed - 0.5)) < 0.45 && abs(h.y - 1.6) < 0.3 { c = vec3(0.3, 0.4, 0.5) * (0.6 + 0.4 * vnoise(h.xy * 9.0)); }
+  } else if h.z > depth - 0.6 && h.y < 1.9 && seed > 0.5 {
+    c = vec3(0.35, 0.25, 0.18); // wardrobe / shelf
+  }
+  let day = sh_irr(vec3(0.0, 0.0, -1.0)) * PI * 0.35 * (1.0 - h.z / depth * 0.65);
+  let lit = step(seed, u.misc.w);
+  let lamp = vec3(1.0, 0.72, 0.42) * 1.6 / (1.0 + dot(h - vec3(0.0, ch - 0.3, depth * 0.5), h - vec3(0.0, ch - 0.3, depth * 0.5)) * 0.3) * lit;
+  var col = srgb(c) * (day + lamp);
+  // curtains drawn at the sides
+  let cx = abs(w.x - 0.5);
+  if cx > 0.36 - seed * 0.08 { col = srgb(mix(vec3(0.7, 0.62, 0.5), vec3(0.45, 0.5, 0.6), seed)) * (0.75 + 0.25 * sin(w.x * 70.0)) * (day * 1.4 + lamp * 0.6 + 0.02); }
+  return col;
+}
+fn window_glass(wuv: vec2<f32>, size: vec2<f32>, n: vec3<f32>, tang: vec3<f32>, wp: vec3<f32>, seed: f32) -> vec3<f32> {
+  let v = normalize(wp - u.cam.xyz);
+  let dl = vec3(dot(v, tang), v.y, max(dot(v, -n), 0.02));
+  // the glass sits 12 cm into the wall: rays that hit the reveal first see the plastered jamb
+  let depth = 0.12;
+  let g = wuv * size + dl.xy * (depth / dl.z);
+  if g.x < 0.0 || g.x > size.x || g.y < 0.0 || g.y > size.y {
+    let side = select(0.75, 0.55, g.y > size.y || g.y < 0.0);
+    return srgb(vec3(0.85, 0.83, 0.76)) * (sh_irr(n) * side + u.light_rad.rgb * 0.02 * sat(dot(-tang * sign(dl.x), u.light.xyz)));
+  }
+  return interior(g / size, dl, size, seed) * 0.85;
+}
+
+// ---------- ground ----------
+struct GOut { @builtin(position) pos: vec4<f32>, @location(0) w: vec3<f32> };
+@vertex fn vs_ground(@builtin(vertex_index) i: u32) -> GOut {
+  var c = array<vec2<f32>, 6>(vec2(-2500.0, -2500.0), vec2(2500.0, -2500.0), vec2(2500.0, 2500.0), vec2(-2500.0, -2500.0), vec2(2500.0, 2500.0), vec2(-2500.0, 2500.0));
+  let w = vec3(c[i].x + 67.0, 0.0, c[i].y + 30.0);
+  return GOut(u.vp * vec4(w, 1.0), w);
+}
+fn stripe_dir(d: u32) -> vec2<f32> {
+  if d == 0u { return vec2(1.0, 0.0); }
+  if d == 1u { return vec2(-1.0, 0.0); }
+  if d == 2u { return vec2(0.0, 1.0); }
+  return vec2(0.0, -1.0);
+}
+fn turf_col(t: vec4<u32>, p: vec2<f32>) -> vec3<f32> {
+  let hp = f32(t.g) / 255.0;
+  var c = mix(vec3(0.42, 0.37, 0.2), vec3(0.13, 0.25, 0.06), hp * (1.0 - 0.8 * u.env.y));
+  if (t.a & 15u) == 1u { c = mix(c, vec3(0.3, 0.32, 0.14), 0.45); }
+  c *= 0.82 + 0.36 * fbm2(p * 0.45);
+  return srgb(c);
+}
+fn snowy(c: vec3<f32>, up: f32) -> vec3<f32> { return mix(c, vec3(0.8, 0.83, 0.88), sat(u.env.x / 4.0) * up); }
+fn ripple_n(wp: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
+  if u.fog.z < 0.05 { return n; }
+  let q = wp.xz * 6.0;
+  let cell = floor(q);
+  let f = fract(q) - 0.5 - (hash22(cell) - 0.5) * 0.5;
+  let ph = fract(u.cam.w * 1.1 + hash2(cell));
+  let on = step(hash2(cell + floor(u.cam.w * 1.1 + hash2(cell))), sat(u.fog.z / 6.0) * 0.7 + 0.1);
+  let r = length(f) - ph * 0.45;
+  let near = sat(1.0 - distance(wp, u.cam.xyz) / 9.0);
+  return normalize(n + vec3(f.x, 0.0, f.y) * sin(r * 70.0) * exp(-abs(r) * 40.0) * (1.0 - ph) * 0.35 * on * near);
+}
+/// Field patchwork beyond the lot: pasture, wheat, ploughed earth.
+fn field(p: vec2<f32>) -> vec3<f32> {
+  let v = voronoi(p / 90.0);
+  let kind = v.y;
+  let d = fbm2(p * 0.05);
+  if kind < 0.45 { return srgb(vec3(0.16, 0.27, 0.09) * (0.8 + 0.4 * d)); }
+  if kind < 0.7 { return srgb(mix(vec3(0.55, 0.47, 0.25), vec3(0.62, 0.55, 0.3), d) * (0.85 + 0.15 * sin((p.x + p.y * kind) * 1.7))); }
+  return srgb(vec3(0.3, 0.22, 0.15) * (0.75 + 0.3 * sin(dot(p, vec2(kind, 1.0 - kind)) * 3.0) + 0.2 * d));
+}
+@fragment fn fs_ground(in: GOut) -> FOut {
+  if in.w.x > u.dig.x && in.w.x < u.dig.z && in.w.z > u.dig.y && in.w.z < u.dig.w { discard; } // the excavation is drawn as its own mesh
+  let p = in.w.xz;
+  let dist = distance(in.w, u.cam.xyz);
+  var m = Mat(field(p), 0.95, vec3(0.04), 1.0);
+  var n = vec3(0.0, 1.0, 0.0);
+  var hard = false;
+  let e = 0.012;
+  if p.x >= 0.0 && p.x < 135.0 && p.y >= 0.0 && p.y < 60.0 {
+    let t = textureLoad(turf, vec2<i32>(p * 10.0), 0);
+    switch (t.a & 15u) {
+      case 0u, 1u: {
+        let soil = srgb(vec3(0.2, 0.15, 0.1) * (0.7 + 0.5 * vnoise(p * 9.0)));
+        let thatch = srgb(vec3(0.32, 0.27, 0.15)) * (0.7 + 0.6 * vnoise(p * vec2(80.0, 9.0)));
+        let cover = sat(f32(t.r) / 25.0);
+        let blades = 0.75 + 0.5 * vnoise(vec2(p.x * 140.0 + vnoise(p * 6.0) * 9.0, p.y * 140.0));
+        m.alb = mix(mix(soil, thatch, 0.35), turf_col(t, p) * 0.72 * blades, mix(0.3, 1.0, cover) * sat(dist / 3.0 + 0.6));
+        m.ao = mix(0.45, 0.8, sat(1.0 - f32(t.r) / 200.0));
+      }
+      case 2u: {
+        let h = fbm(p * 6.0);
+        n = tbn_bump(n, vec3(1.0, 0.0, 0.0), vec3(0.0, 0.0, 1.0), vec2(fbm(p * 6.0 + vec2(e * 6.0, 0.0)) - h, fbm(p * 6.0 + vec2(0.0, e * 6.0)) - h) * 6.0);
+        m.alb = srgb(vec3(0.19, 0.13, 0.08) * (0.7 + 0.6 * h));
+      }
+      case 3u: {
+        let v = voronoi(p * 30.0);
+        m.alb = srgb(mix(vec3(0.55, 0.5, 0.42), vec3(0.7, 0.66, 0.58), v.y) * (0.6 + 0.4 * sat(1.0 - v.x)));
+        let g = vec2(voronoi(p * 30.0 + vec2(0.3, 0.0)).x - v.x, voronoi(p * 30.0 + vec2(0.0, 0.3)).x - v.x);
+        n = tbn_bump(n, vec3(1.0, 0.0, 0.0), vec3(0.0, 0.0, 1.0), -g * 1.5);
+        m.ao = 0.6 + 0.4 * sat(1.0 - v.x);
+      }
+      case 4u: { m.alb = srgb(vec3(0.55, 0.54, 0.5) * (0.88 + 0.15 * fbm(p * 4.0))); m.rough = 0.8; hard = true; }
+      default: { m.alb = srgb(vec3(0.25)); }
+    }
+  } else if p.x < -2.0 && p.x > -9.0 {
+    // asphalt with aggregate, worn markings and cracks
+    let agg = vnoise(p * 60.0);
+    m.alb = srgb(vec3(0.1, 0.1, 0.11) * (0.75 + 0.5 * agg) * (0.9 + 0.2 * fbm(p * 0.5)));
+    if abs(p.x + 5.5) < 0.06 && fract(p.y / 6.0) < 0.5 { m.alb = mix(m.alb, srgb(vec3(0.8, 0.78, 0.7)), 0.85 * step(0.25, fbm(p * 8.0))); }
+    if abs(p.x + 8.7) < 0.05 || abs(p.x + 2.3) < 0.05 { m.alb = srgb(vec3(0.75)); }
+    let crack = smoothstep(0.02, 0.0, abs(fbm(p * 1.3) - 0.5)) * step(0.6, vnoise(p * 0.3));
+    m.alb *= 1.0 - crack * 0.6;
+    m.rough = mix(0.92, 0.8, agg);
+    n = tbn_bump(n, vec3(1.0, 0.0, 0.0), vec3(0.0, 0.0, 1.0), (vec2(vnoise(p * 60.0 + vec2(0.5, 0.0)), vnoise(p * 60.0 + vec2(0.0, 0.5))) - agg) * 0.6 * sat(1.0 - dist / 12.0));
+    hard = true;
+  } else if p.x < 0.0 && p.x >= -2.0 {
+    let j = max(step(fract(p.y / 1.5), 0.012), step(abs(p.x + 1.0), 0.008));
+    m.alb = srgb(vec3(0.58, 0.57, 0.54) * (0.9 + 0.12 * fbm(p * 3.0)) * (1.0 - 0.4 * j));
+    m.rough = 0.8; hard = true;
+  } else if p.x < -9.0 && p.x > -10.0 {
+    m.alb = srgb(vec3(0.3, 0.27, 0.2));
+  } else {
+    let a = sat(dist / 300.0);
+    m.alb = mix(srgb(vec3(0.15, 0.27, 0.09) * (0.75 + 0.5 * fbm(p * 0.3))), m.alb, a);
+  }
+  let s = sv(p);
+  m.ao *= s.g;
+  // autumn leaf litter: overlapping leaves in browns, oranges and yellows
+  let lit = leaves_at(p);
+  if lit > 0.05 {
+    let vl = voronoi(p * 9.0 + vec2(lit * 3.0));
+    let leaf = smoothstep(0.42, 0.3, vl.x) * smoothstep(0.0, 0.5, lit + vl.y * 0.3 - 0.2);
+    let lc = mix(mix(vec3(0.45, 0.2, 0.06), vec3(0.62, 0.42, 0.1), vl.y), vec3(0.35, 0.25, 0.12), step(0.7, vl.y));
+    m.alb = mix(m.alb, srgb(lc * (0.75 + 0.4 * hash2(floor(p * 9.0)))), leaf * sat(lit * 1.5));
+  }
+  var oldpath = false;
+  if p.x >= 0.0 && p.x < 135.0 && p.y >= 0.0 && p.y < 60.0 { oldpath = (textureLoad(turf, vec2<i32>(p * 10.0), 0).a & 64u) != 0u; }
+  let fr = frost_at(s.r, oldpath);
+  if fr > 0.01 { m.alb = frosty(m.alb, fr, in.w); m.rough = mix(m.rough, 0.5, fr); }
+  m.alb = mix(m.alb, vec3(0.8, 0.83, 0.88), sat(snow_cm(p) / 3.0));
+  var refl = 0.0;
+  if hard && u.fog.w > 0.01 {
+    let thr = 0.75 - u.frame.y * 0.35;
+    let puddle = smoothstep(thr, thr + 0.07, fbm(p * 0.35)) * smoothstep(0.02, 0.2, u.frame.y);
+    m.alb *= 1.0 - 0.5 * u.fog.w;
+    m.rough = mix(m.rough, 0.04, max(puddle, u.fog.w * 0.6));
+    n = normalize(mix(n, vec3(0.0, 1.0, 0.0), puddle));
+    n = ripple_n(in.w, n);
+  } else if !hard { m.alb *= 1.0 - 0.25 * u.fog.w; }
+  let vis = shadow(in.w, n, in.pos.xy);
+  let r = shade(m, n, in.w, vis);
+  return fout(fogged(r.c, in.w), n, r.w * select(0.0, 1.0, hard), m.rough, r.ind);
+}
+
+// ---------- washable surfaces ----------
+struct S { o: vec4<f32>, uu: vec4<f32>, vv: vec4<f32>, n: vec4<f32>, size: vec4<f32> };
+@group(1) @binding(15) var<uniform> s: S;
+@group(1) @binding(16) var grime: texture_2d<f32>;
+@group(1) @binding(17) var aux: texture_2d<f32>;
+@group(1) @binding(25) var water: texture_2d<f32>; // r sqrt(film mm), g sediment concentration, b pore saturation
+struct SOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32>, @location(1) w: vec3<f32> };
+@vertex fn vs_surf(@builtin(vertex_index) i: u32) -> SOut {
+  var c = array<vec2<f32>, 6>(vec2(0.0, 0.0), vec2(1.0, 0.0), vec2(1.0, 1.0), vec2(0.0, 0.0), vec2(1.0, 1.0), vec2(0.0, 1.0));
+  let w = s.o.xyz + s.uu.xyz * c[i].x + s.vv.xyz * c[i].y;
+  return SOut(u.vp * vec4(w, 1.0), c[i], w);
+}
+fn line(x: f32, period: f32, width: f32) -> f32 { return step(abs(fract(x / period + 0.5) - 0.5) * period, width); }
+fn lined(x: f32, period: f32) -> f32 { return abs(fract(x / period + 0.5) - 0.5) * period; }
+fn seg7(p: vec2<f32>, m: u32) -> bool {
+  let t = 0.14;
+  let segs = array<bool, 7>(p.y > 1.0 - t, p.x > 1.0 - t && p.y > 0.5, p.x > 1.0 - t && p.y < 0.5, p.y < t, p.x < t && p.y < 0.5, p.x < t && p.y > 0.5, abs(p.y - 0.5) < t * 0.5);
+  var on = false;
+  for (var k = 0u; k < 7u; k++) { if ((m >> k) & 1u) == 1u && segs[k] { on = true; } }
+  return on;
+}
+fn aux_at(uv: vec2<f32>) -> vec4<f32> {
+  let f = uv * s.size.zw - 0.5;
+  let i = vec2<i32>(floor(f)); let t = fract(f);
+  let mx = vec2<i32>(s.size.zw) - 1;
+  let a = textureLoad(aux, clamp(i, vec2(0), mx), 0);
+  let b = textureLoad(aux, clamp(i + vec2(1, 0), vec2(0), mx), 0);
+  let c = textureLoad(aux, clamp(i + vec2(0, 1), vec2(0), mx), 0);
+  let d = textureLoad(aux, clamp(i + vec2(1, 1), vec2(0), mx), 0);
+  return mix(mix(a, b, t.x), mix(c, d, t.x), t.y);
+}
+/// Base material height (for bump) at metres `m` on surface material `mat`.
+fn surf_height(m: vec2<f32>, mat: u32) -> f32 {
+  if mat == 0u { return vnoise(vec2(m.x * 70.0, m.y * 3.0)) * 0.4 + vnoise(m * 40.0) * 0.6 - smoothstep(0.012, 0.0, lined(m.x, 4.0)) * 2.0; }
+  if mat == 1u { let row = floor(m.y / 0.6); return fbm(m * 7.0) - smoothstep(0.012, 0.0, min(lined(m.x + row * 0.3, 0.6), lined(m.y, 0.6))) * 2.5; }
+  if mat == 2u { return -smoothstep(0.015, 0.0, lined(m.y, 0.575)) * 2.0; }
+  if mat == 3u {
+    if m.y < 0.8 { let row = floor(m.y / 0.075); return vnoise(m * 50.0) * 0.4 - smoothstep(0.006, 0.0, min(lined(m.y, 0.075), lined(m.x + row * 0.115, 0.23))) * 1.6; }
+    return fbm(m * 25.0) * 0.6;
+  }
+  if mat == 7u || mat == 8u { return vnoise(vec2(m.x * 3.0, m.y * 60.0)) * 0.5 - smoothstep(0.01, 0.0, lined(select(m.x, m.y, mat == 8u), select(0.15, 0.145, mat == 8u))) * 2.0; }
+  if mat == 6u || mat == 9u { return 0.0; }
+  if mat == 10u { return vnoise(vec2(m.x * 2.0, m.y * 80.0)) * 0.4 - smoothstep(0.004, 0.0, lined(m.x, 0.09)) * 1.5; }
+  return fbm(m * 25.0) * 0.6;
+}
+/// Chemical film colour while it dwells: detergent foam, degreaser, biocide, efflorescence cleaner, sealer gloss.
+fn chem_film(c: vec3<f32>, kind: f32, age: f32, m: vec2<f32>, rough: ptr<function, f32>) -> vec3<f32> {
+  if kind < 0.5 || age < 0.0 { return c; }
+  let k = u32(kind + 0.5);
+  if k == 5u { *rough = mix(*rough, 0.12, sat(1.0 - age / 600.0)); return c * 0.92; } // sealer cures glossy
+  let dwell = sat(1.0 - age / 15.0);
+  if dwell <= 0.0 { return c; }
+  if k == 1u { // foam: bubbly, slides down walls
+    let b = smoothstep(0.35, 0.6, vnoise(m * 60.0) * 0.6 + vnoise(m * 14.0) * 0.6);
+    *rough = mix(*rough, 0.35, dwell);
+    return mix(c, vec3(0.96, 0.97, 0.98), dwell * (0.45 + 0.4 * b));
+  }
+  let tint = array<vec3<f32>, 3>(vec3(0.9, 0.8, 0.45), vec3(0.6, 0.85, 0.55), vec3(0.75, 0.82, 0.95));
+  *rough = mix(*rough, 0.15, dwell * 0.7);
+  return mix(c, c * tint[min(k - 2u, 2u)], dwell * 0.6);
+}
+/// Paint atlas lookup for the car (same mapping as wash::car_uv): metres in the atlas.
+fn car_uv(p: vec3<f32>, n: vec3<f32>) -> vec2<f32> {
+  let x0 = vec2(10.8, 15.32); let z0 = vec2(6.35, 8.2); let H = 1.3;
+  let uu = clamp(p.x - x0.x, 0.0, x0.y - x0.x - 0.001);
+  let y = clamp(p.y, 0.0, H - 0.001);
+  if n.y > 0.6 { return vec2(uu, 2.0 * H + clamp(p.z - z0.x, 0.0, z0.y - z0.x - 0.001)); }
+  if n.z > 0.0 || (abs(n.z) < 0.3 && p.z > (z0.x + z0.y) * 0.5) { return vec2(uu, H + y); }
+  return vec2(uu, y);
+}
+@fragment fn fs_surf(in: SOut) -> FOut {
+  let g = textureSample(grime, samp, in.uv);
+  let a = aux_at(in.uv);
+  let m = in.uv * s.size.xy;
+  let mat = u32(s.n.w);
+  let N0 = s.n.xyz;
+  let T = normalize(s.uu.xyz); let B = normalize(s.vv.xyz);
+  var c = vec3(0.6);
+  var painted = false;
+  var rough = 0.85;
+  var glass = false;
+  var wuv = vec2(0.0); var wseed = 0.0;
+  if mat == 0u {
+    c = vec3(0.58, 0.57, 0.54) * (0.9 + 0.1 * vnoise(vec2(m.x * 70.0, m.y * 2.0)) + 0.06 * fbm(m * 3.0));
+  } else if mat == 1u {
+    let row = floor(m.y / 0.6);
+    let cell = floor(vec2(m.x / 0.6 + row * 0.5, row));
+    c = vec3(0.62, 0.58, 0.5) * (0.78 + 0.32 * hash2(cell)) * (0.9 + 0.12 * fbm(m * 9.0));
+    c = mix(c, vec3(0.32, 0.3, 0.26), max(line(m.x + row * 0.3, 0.6, 0.006), line(m.y, 0.6, 0.006)));
+    let q = (m - vec2(0.5, 6.2)) / vec2(0.22, 0.38);
+    if q.x >= 0.0 && q.x < 4.4 && q.y >= 0.0 && q.y < 1.0 {
+      let masks = array<u32, 4>(6u, 111u, 125u, 91u);
+      if seg7(vec2(fract(q.x / 1.1) * 1.1, q.y), masks[min(u32(floor(q.x / 1.1)), 3u)]) { c *= 0.6; }
+    }
+  } else if mat == 2u {
+    painted = true; rough = 0.45;
+    c = vec3(0.86, 0.86, 0.84) * (1.0 - 0.2 * line(m.x, 3.0, 0.01));
+  } else if mat == 3u {
+    painted = m.y >= 0.8;
+    if m.y < 0.8 {
+      let row = floor(m.y / 0.075);
+      let b = floor(vec2((m.x + row * 0.115) / 0.23, row));
+      c = vec3(0.5, 0.24, 0.17) * (0.75 + 0.4 * hash2(b));
+      c = mix(c, vec3(0.65, 0.63, 0.58), max(line(m.y, 0.075, 0.005), line(m.x + row * 0.115, 0.23, 0.005)));
+    } else {
+      c = vec3(0.88, 0.84, 0.74) * (0.94 + 0.08 * fbm(m * 6.0));
+      rough = 0.9;
+    }
+    let wx = array<f32, 4>(2.5, 6.0, 12.0, 15.5);
+    for (var k = 0; k < 4; k++) {
+      for (var j = 0; j < 2; j++) {
+        let r = m - vec2(wx[k], select(3.4, 1.2, j == 0));
+        if r.x > 0.0 && r.x < 2.0 && r.y > 0.0 && r.y < 1.2 {
+          let frame = min(min(r.x, 2.0 - r.x), min(r.y, 1.2 - r.y));
+          if frame < 0.06 || abs(r.x - 1.0) < 0.03 || abs(r.y - 0.75) < 0.025 { c = vec3(0.95, 0.95, 0.93); rough = 0.4; painted = true; }
+          else { glass = true; wuv = r / vec2(2.0, 1.2); wseed = hash2(vec2(f32(k), f32(j)) + 3.0); }
+        }
+      }
+    }
+    if m.x > 9.0 && m.x < 10.0 && m.y < 2.1 {
+      c = vec3(0.3, 0.12, 0.06) * (0.85 + 0.2 * vnoise(vec2(m.x * 4.0, m.y * 40.0)));
+      if abs(m.x - 9.85) < 0.03 && abs(m.y - 1.0) < 0.06 { c = vec3(0.8, 0.65, 0.3); rough = 0.25; }
+      rough = 0.5; painted = true;
+    }
+  } else if mat == 5u { // rear/side walls: render with sash windows on a 4 m grid, ground and first floor
+    painted = true;
+    c = vec3(0.88, 0.85, 0.76) * (0.94 + 0.08 * fbm(m * 6.0));
+    let k = floor(m.x / 4.0);
+    let r = vec2(m.x - (k * 4.0 + 1.2), select(m.y - 3.4, m.y - 1.2, m.y < 3.0));
+    if r.x > 0.0 && r.x < 1.8 && r.y > 0.0 && r.y < 1.2 && m.x < s.size.x - 1.0 {
+      let frame = min(min(r.x, 1.8 - r.x), min(r.y, 1.2 - r.y));
+      if frame < 0.06 || abs(r.x - 0.9) < 0.03 { c = vec3(0.95, 0.95, 0.93); rough = 0.4; }
+      else { glass = true; wuv = r / vec2(1.8, 1.2); wseed = hash2(vec2(k, floor(m.y / 2.2)) + N0.xz * 7.0); }
+    }
+  } else if mat == 6u { // greenhouse glazing in aluminium glazing bars
+    let bx = lined(m.x, 0.6); let by = lined(m.y, 1.5);
+    if min(bx, by) < 0.02 || m.y < 0.5 { c = select(vec3(0.75, 0.76, 0.78), vec3(0.62, 0.6, 0.56), m.y < 0.5); rough = 0.35; painted = true; }
+    else { glass = true; wuv = vec2(fract(m.x / 0.6), fract(m.y / 1.5)); wseed = -1.0; }
+  } else if mat == 7u { // close-board softwood cladding / fence
+    let board = floor(m.x / 0.15);
+    c = vec3(0.45, 0.33, 0.2) * (0.75 + 0.35 * hash2(vec2(board, 1.0))) * (0.85 + 0.25 * vnoise(vec2(m.x * 6.0, m.y * 50.0)));
+    c *= 1.0 - 0.5 * line(m.x, 0.15, 0.006);
+    rough = 0.85;
+  } else if mat == 8u { // softwood decking boards with grooves and gaps
+    let board = floor(m.y / 0.145);
+    c = vec3(0.55, 0.4, 0.26) * (0.75 + 0.35 * hash2(vec2(board, 3.0))) * (0.85 + 0.25 * vnoise(vec2(m.x * 2.0 + board * 7.0, m.y * 120.0)));
+    c *= 1.0 - 0.75 * line(m.y, 0.145, 0.004);
+    rough = 0.8;
+  } else if mat == 10u { // round teak table top; the quad is clipped to the disc
+    let r = length(m - s.size.xy * 0.5);
+    if r > s.size.x * 0.5 { discard; }
+    c = vec3(0.5, 0.33, 0.18) * (0.8 + 0.3 * vnoise(vec2(m.x * 3.0, m.y * 90.0))) * (1.0 - 0.6 * line(m.x, 0.09, 0.003));
+    rough = 0.6;
+  } else {
+    painted = true;
+    c = vec3(0.85, 0.83, 0.72) * (0.94 + 0.08 * fbm(m * 6.0));
+    let r = m - vec2(3.2, 0.8);
+    if r.x > 0.0 && r.x < 0.12 && r.y > 0.0 && r.y < 1.1 && line(r.y, 0.1, 0.004) > 0.5 { c = vec3(0.25); }
+    let marks = array<vec3<f32>, 5>(vec3(0.22, 0.0, 0.8), vec3(0.35, 0.0, 0.8), vec3(0.48, 0.8, 0.1), vec3(0.62, 0.0, 0.8), vec3(0.82, 0.0, 0.8));
+    for (var k = 0; k < 5; k++) { if r.x > 0.14 && r.x < 0.9 && abs(r.y - marks[k].x) < 0.006 { c = vec3(marks[k].y * 0.6, 0.15, marks[k].z * 0.5); } }
+  }
+  // bump from the procedural height, softened by grime build-up
+  let e = 0.004;
+  let h0 = surf_height(m, mat);
+  let fade = sat(1.0 - distance(in.w, u.cam.xyz) / 14.0);
+  let gr = vec2(surf_height(m + vec2(e, 0.0), mat) - h0, surf_height(m + vec2(0.0, e), mat) - h0) / e * 0.0025 * (1.0 - g.g * 0.6) * fade;
+  var n = tbn_bump(N0, T, B, gr);
+  // grime layers: dirt dulls, algae darkens and softens, stains, efflorescence
+  c = mix(c, vec3(0.34, 0.29, 0.21), g.r * 0.75);
+  c = mix(c, vec3(0.08, 0.13, 0.04), g.g * 0.85);
+  c = mix(c, vec3(0.05, 0.045, 0.04), g.b * 0.85);
+  c = mix(c, vec3(0.93, 0.93, 0.88), g.a * 0.6);
+  rough = mix(rough, 0.95, max(g.r, g.g) * 0.7);
+  c = mix(c, select(c * 0.7 + vec3(0.15), vec3(0.5, 0.5, 0.52), painted), sat(a.r * 1.5));
+  let now = u.grass.z;
+  c = chem_film(c, a.a, now - a.b, m, &rough);
+  // water: a film shines and darkens; water soaked into porous material darkens it matte and fades in blotches
+  // as it dries (sun and thin spots first); carried dirt tints the film brown
+  let wd = textureSampleLevel(water, samp, in.uv, 0.0);
+  let film = wd.r * wd.r; // mm
+  let darken = array<f32, 11>(0.5, 0.42, 0.0, 0.35, 0.3, 0.3, 0.0, 0.38, 0.42, 0.0, 0.35);
+  let soaked = sqrt(wd.b) * (0.85 + 0.3 * vnoise(m * 9.0)); // even lightly damp concrete reads clearly darker
+  c *= 1.0 - darken[min(mat, 10u)] * sat(soaked);
+  c = mix(c, vec3(0.3, 0.24, 0.16), sat(wd.g) * sat(film * 4.0) * 0.6);
+  let spray_wet = smoothstep(0.004, 0.06, film);
+  if u.fx.z > 0.5 { // missed-spot overlay (inspect while holding the washer): grime as a heat map
+    let gsum = sat(g.r + g.g + g.b + g.a * 0.5);
+    let lo = select(vec3(0.1, 0.8, 0.2), vec3(0.15, 0.45, 0.95), u.fx.z > 1.5); // colour-blind-safe: blue → orange
+    let hi = select(vec3(1.0, 0.1, 0.05), vec3(1.0, 0.6, 0.05), u.fx.z > 1.5);
+    c = mix(c, mix(lo, hi, smoothstep(0.05, 0.4, gsum)), 0.65);
+  }
+  let floor_ = N0.y > 0.5;
+  let wet = max(select(0.0, u.fog.w, floor_ || N0.y > -0.5) * (1.0 - 0.6 * f32(darken[min(mat, 10u)] > 0.0) * (1.0 - wd.b)), spray_wet);
+  if floor_ {
+    let fr = frost_at(sv(in.w.xz).r, false);
+    if fr > 0.01 && wet < 0.5 { c = frosty(c, fr, in.w); rough = mix(rough, 0.5, fr); }
+    c = mix(c, vec3(0.8, 0.83, 0.88), sat(snow_cm(in.w.xz) / 2.0));
+  }
+  var m2 = Mat(srgb(select(snowy(c, max(N0.y, 0.0)), c, floor_)), rough, vec3(0.04), 1.0);
+  if floor_ { m2.ao = sv(in.w.xz).g; } else { m2.ao = mix(0.55, 1.0, sat(in.w.y / 1.5)); }
+  if wet > 0.01 {
+    let thr = 0.75 - u.frame.y * 0.35;
+    let puddle = select(0.0, max(smoothstep(thr, thr + 0.07, fbm(in.w.xz * 0.35)) * smoothstep(0.02, 0.2, u.frame.y), smoothstep(0.35, 1.2, film)), floor_);
+    m2.alb *= 1.0 - 0.45 * wet;
+    m2.rough = mix(m2.rough, 0.06, max(puddle, wet * 0.75));
+    n = normalize(mix(n, N0, max(puddle, wet * 0.5)));
+    if floor_ { n = ripple_n(in.w, n); }
+  }
+  let vis = shadow(in.w, N0, in.pos.xy);
+  var col: vec3<f32>; var w: f32; var ind = vec3(0.0);
+  if glass {
+    let v = normalize(u.cam.xyz - in.w);
+    let f = fresnel(dot(N0, v), 0.04);
+    var behind: vec3<f32>;
+    if wseed < 0.0 { // greenhouse: staging and plants behind glass dulled by its own grime layer
+      let q = in.w.xz * 1.7 + in.w.y;
+      let plant = smoothstep(0.45, 0.7, fbm(q * 1.3)) * sat(1.6 - in.w.y);
+      behind = mix(srgb(vec3(0.42, 0.4, 0.36)), srgb(vec3(0.16, 0.32, 0.08) * (0.6 + 0.6 * vnoise(q * 6.0))), plant) * (sh_irr(N0) * 1.4 + u.light_rad.rgb * 0.06 * vis);
+      let dirt = sat(g.r * 0.8 + g.g * 0.9 + g.a * 0.5);
+      behind = mix(behind, srgb(mix(vec3(0.6, 0.62, 0.6), vec3(0.3, 0.33, 0.2), g.g)) * sh_irr(N0) * PI * 0.5, 0.15 + dirt * 0.75);
+    } else { behind = window_glass(wuv, vec2(1.8, 1.2), N0, T, in.w, wseed); }
+    col = behind * (1.0 - f) + u.light_rad.rgb * d_ggx(sat(dot(N0, normalize(u.light.xyz + v))), 0.02) * 0.04 * vis;
+    w = f; m2.rough = 0.02; n = N0;
+  } else {
+    let r = shade(m2, n, in.w, vis);
+    col = r.c; w = r.w; ind = r.ind;
+  }
+  return fout(fogged(col, in.w), n, w, m2.rough, ind);
+}
+
+// ---------- meshes: buildings, cars, trunks, distant trees, tools ----------
+struct MIn { @location(0) p: vec3<f32>, @location(1) n: vec3<f32>, @location(2) c: vec4<f32> };
+struct MOut { @builtin(position) pos: vec4<f32>, @location(0) w: vec3<f32>, @location(1) n: vec3<f32>, @location(2) c: vec4<f32> };
+/// Wind displacement shared by trunks, branches and leaves so they move as one tree:
+/// a slow gust front travelling downwind plus a faster sway, growing with height.
+fn tree_wind(p: vec3<f32>) -> vec3<f32> {
+  let w = u.env.z / 40.0;
+  let t = u.cam.w;
+  let k = smoothstep(1.2, 11.0, p.y);
+  let front = dot(p.xz, wind_dir()) * 0.04 - t * (0.35 + w * 0.4);
+  let gust = 0.55 + 0.45 * sin(front * 6.2832) * vnoise(vec2(front, 3.1));
+  let sway = sin(t * 1.1 + p.x * 0.07 + p.z * 0.05) * 0.35;
+  let d = (gust * (0.25 + w) + sway * (0.15 + w * 0.5)) * k * k * 0.45;
+  return p + vec3(wind_dir().x * d, -abs(d) * 0.08, wind_dir().y * d);
+}
+fn sway_mesh(p: vec3<f32>, mat: f32) -> vec3<f32> {
+  if abs(mat - 4.0) < 0.5 || abs(mat - 8.0) < 0.5 { return tree_wind(p); }
+  return p;
+}
+@vertex fn vs_mesh(v: MIn) -> MOut {
+  let p = sway_mesh(v.p, v.c.a - 1.0);
+  return MOut(u.vp * vec4(p, 1.0), p, v.n, v.c);
+}
+fn face_uv(wp: vec3<f32>, n: vec3<f32>) -> vec2<f32> {
+  if abs(n.y) > 0.6 { return wp.xz; }
+  if abs(n.x) > abs(n.z) { return vec2(wp.z, wp.y); }
+  return vec2(wp.x, wp.y);
+}
+@fragment fn fs_mesh(in: MOut) -> FOut {
+  var n = normalize(in.n);
+  let mat = in.c.a - 1.0;
+  let wp = in.w;
+  let uv = face_uv(wp, n);
+  let tang = select(select(vec3(1.0, 0.0, 0.0), vec3(0.0, 0.0, 1.0), abs(n.x) > abs(n.z)), vec3(1.0, 0.0, 0.0), abs(n.y) > 0.6);
+  let bit = normalize(cross(n, tang));
+  var c = in.c.rgb;
+  var rough = 0.85; var f0 = vec3(0.04); var ao = mix(0.6, 1.0, sat(wp.y / 1.2));
+  var glass = false; var wuv = vec2(0.0); var wseed = 0.0; var wsize = vec2(1.8, 1.2);
+  if abs(mat - 1.0) < 0.5 { // clay roof tiles with moss
+    let slope = wp.y / 0.18;
+    let row = floor(slope);
+    let col_i = floor(uv.x / 0.3 + row * 0.5);
+    let fy = fract(slope);
+    c *= (0.78 + 0.4 * hash2(vec2(col_i, row))) * (1.0 - 0.35 * smoothstep(0.85, 1.0, fy));
+    let moss = smoothstep(0.55, 0.75, fbm(uv * 0.8 + wp.y)) * sat(n.y * 2.0);
+    c = mix(c, vec3(0.22, 0.3, 0.1), moss * 0.7);
+    n = normalize(n + bit * (smoothstep(0.8, 1.0, fy) - 0.3) * 0.25);
+    rough = 0.7;
+  } else if abs(mat - 2.0) < 0.5 { // weathered timber
+    c *= (0.8 + 0.35 * vnoise(vec2(uv.x * 0.6, uv.y * 40.0))) * (1.0 - 0.45 * line(uv.y, 0.15, 0.006));
+    rough = 0.8;
+  } else if abs(mat - 3.0) < 0.5 { // glass: cars, greenhouse, lights
+    rough = 0.03; glass = true;
+    let fr = frost_at(0.0, false) * sat(n.y + 0.6); // windscreens rime over on cold clear nights
+    if fr > 0.3 { glass = false; c = frosty(vec3(0.3), fr, wp); rough = 0.6; }
+  } else if abs(mat - 4.0) < 0.5 { // distant tree crowns: leafy, ragged outline (dithered for TAA)
+    let rim = 1.0 - abs(dot(normalize(in.n), normalize(u.cam.xyz - wp)));
+    let holes = fbm(wp.xy * 1.3 + wp.zy * 0.9) + (1.0 - u.season.y) * 0.6;
+    c = mix(c, vec3(0.45, 0.28, 0.08), sat(u.season.x * 0.8));
+    if rim > 0.45 && holes < (rim - 0.45) * 1.6 + 0.25 * tnoise(in.pos.xy) { discard; }
+    let lf = fbm(uv * 2.5 + wp.y);
+    c *= 0.55 + 0.9 * lf;
+    n = normalize(n + (vec3(vnoise(wp.xy * 2.0), vnoise(wp.yz * 2.0), vnoise(wp.zx * 2.0)) - 0.5) * 1.4);
+    ao = 0.6 + 0.4 * lf; rough = 0.8;
+  } else if abs(mat - 5.0) < 0.5 { // car paint, clearcoat handled by the reflection pass
+    rough = 0.18;
+    if wp.x > 10.7 && wp.x < 15.42 && wp.z > 6.25 && wp.z < 8.3 && wp.y < 1.35 {
+      let cuv = car_uv(wp, normalize(in.n)) / vec2(4.52, 2.0 * 1.3 + 1.85);
+      let g = textureSampleLevel(car_grime, samp, cuv, 0.0);
+      let ad = vec2<i32>(cuv * vec2<f32>(textureDimensions(car_aux)));
+      let a = textureLoad(car_aux, clamp(ad, vec2(0), vec2<i32>(textureDimensions(car_aux)) - 1), 0);
+      c = mix(c, vec3(0.42, 0.36, 0.27), g.r * 0.8);   // road film and dust
+      c = mix(c, vec3(0.12, 0.15, 0.06), g.g * 0.6);   // green tree sap / algae
+      c = mix(c, vec3(0.05, 0.04, 0.03), g.b * 0.7);   // bird lime, tar spots
+      c = mix(c, c * 0.6 + vec3(0.25), sat(a.r * 2.0)); // clearcoat stripped to primer by the jet
+      rough = mix(rough, 0.8, max(g.r, sat(a.r * 2.0)));
+      c = chem_film(c, a.a, u.grass.z - a.b, cuv * 40.0, &rough);
+      // water beads on the wax: a film or morning dew breaks into droplets that sparkle
+      let cw = textureSampleLevel(car_water, samp, cuv, 0.0);
+      let cfilm = cw.r * cw.r;
+      if cfilm > 0.003 {
+        let bead = step(0.55, vnoise(wp.xz * 140.0 + wp.y * 90.0));
+        let k = smoothstep(0.003, 0.05, cfilm);
+        c *= 1.0 - 0.15 * k;
+        rough = mix(rough, 0.03, k * (0.4 + 0.6 * bead));
+        c = mix(c, c * 0.7 + vec3(0.12), k * bead * 0.35);
+      }
+      c = mix(c, vec3(0.75, 0.74, 0.7), g.a * 0.5); // dried water spots
+    }
+  } else if abs(mat - 6.0) < 0.5 { rough = 0.92;
+  } else if abs(mat - 7.0) < 0.5 { c *= 0.6 + 0.6 * fbm(uv * 6.0); rough = 0.9; ao = 0.4;
+  } else if abs(mat - 8.0) < 0.5 { // bark ridges
+    let ang = atan2(n.z, n.x);
+    let ridges = fbm(vec2(ang * 4.0, wp.y * 1.2)) ;
+    c *= 0.55 + 0.7 * ridges;
+    n = normalize(n + bit * (ridges - 0.5) * 0.8);
+    rough = 0.95;
+  } else if abs(mat - 13.0) < 0.5 { rough = 0.2; // lamp lenses, lit at night
+  } else if abs(mat - 10.0) < 0.5 { rough = 0.45;
+  } else if abs(mat - 11.0) < 0.5 { rough = 0.35; if luma(c) < 0.6 { f0 = c; c = c * 0.05; }
+  } else if abs(mat - 12.0) < 0.5 { // brick
+    let row = floor(uv.y / 0.075);
+    c *= 0.75 + 0.45 * hash2(floor(vec2((uv.x + row * 0.115) / 0.23, row)));
+    let mortar = max(line(uv.y, 0.075, 0.005), line(uv.x + row * 0.115, 0.23, 0.005));
+    c = mix(c, vec3(0.6, 0.58, 0.54), mortar);
+    rough = 0.9;
+  } else { // render walls (mat 0) and the house (mat 9)
+    let h = fbm(uv * 18.0);
+    n = tbn_bump(n, tang, bit, vec2(fbm(uv * 18.0 + vec2(0.02, 0.0)) - h, fbm(uv * 18.0 + vec2(0.0, 0.02)) - h) * 0.8);
+    c *= 0.93 + 0.1 * h;
+    // rain streaks under sills
+    let streak = smoothstep(0.6, 0.9, vnoise(vec2(uv.x * 3.0, uv.y * 0.3))) * sat(1.0 - fract(uv.y / 2.2) * 1.5);
+    c *= 1.0 - streak * 0.12;
+    rough = 0.9;
+    if abs(mat - 9.0) < 0.5 && abs(n.y) < 0.6 && house_window(wp, normalize(in.n)) {
+      let a = select(wp.x, wp.z, abs(in.n.x) > 0.5);
+      let k = floor(a / 4.0);
+      let wx = a - (k * 4.0 + 1.2);
+      let wy = select(wp.y - 3.4, wp.y - 1.2, wp.y < 3.0);
+      let frame = min(min(wx, 1.8 - wx), min(wy, 1.2 - wy));
+      if frame < 0.06 || abs(wx - 0.9) < 0.03 { c = vec3(0.95, 0.95, 0.93); rough = 0.4; }
+      else { glass = true; wuv = vec2(wx / 1.8, wy / 1.2); wseed = hash2(vec2(k, floor(wp.y / 2.2)) + in.n.xz * 7.0); n = normalize(in.n); }
+    }
+  }
+  let vis = shadow(wp, normalize(in.n), in.pos.xy);
+  var col: vec3<f32>; var w: f32; var ind = vec3(0.0);
+  let v = normalize(u.cam.xyz - wp);
+  if glass {
+    let f = fresnel(dot(n, v), 0.04);
+    var behind = srgb(c) * sh_irr(n) * 0.4;
+    if wseed > 0.0 || abs(mat - 9.0) < 0.5 { behind = window_glass(wuv, wsize, n, cross(vec3(0.0, 1.0, 0.0), n), wp, wseed); }
+    if abs(mat - 3.0) < 0.5 && in.c.g > 0.6 {
+      // greenhouse: staging, pots and leafy plants seen through slightly dirty glass
+      let q = wp.xz * 1.7 + wp.y;
+      let plant = smoothstep(0.45, 0.7, fbm(q * 1.3)) * sat(1.6 - wp.y);
+      behind = mix(srgb(vec3(0.42, 0.4, 0.36)), srgb(vec3(0.16, 0.32, 0.08) * (0.6 + 0.6 * vnoise(q * 6.0))), plant) * (sh_irr(n) * 1.4 + u.light_rad.rgb * 0.06 * vis);
+      behind = mix(behind, srgb(vec3(0.6, 0.62, 0.6)) * sh_irr(n) * PI * 0.4, 0.25);
+    }
+    col = behind * (1.0 - f) + u.light_rad.rgb * d_ggx(sat(dot(n, normalize(u.light.xyz + v))), 0.01) * f * vis * 0.25;
+    w = max(f, 0.06); rough = 0.02;
+  } else {
+    let r = shade(Mat(srgb(snowy(c, max(n.y, 0.0))), rough, f0, ao), n, wp, vis);
+    col = r.c; w = r.w; ind = r.ind;
+    if abs(mat - 5.0) < 0.5 { w = fresnel(dot(n, v), 0.05); } // clearcoat
+  }
+  return fout(fogged(col, wp), n, w, rough, ind);
+}
+
+// ---------- foliage: leaf cards with alpha-to-coverage ----------
+struct LIn { @location(0) p: vec3<f32>, @location(1) n: vec3<f32>, @location(2) cn: vec3<f32>, @location(3) uv: vec2<f32>, @location(4) k: vec3<f32> };
+struct LOut { @builtin(position) pos: vec4<f32>, @location(0) w: vec3<f32>, @location(1) n: vec3<f32>, @location(2) cn: vec3<f32>, @location(3) uv: vec2<f32>, @location(4) k: vec3<f32> };
+fn leaf_wind(p: vec3<f32>, cn: vec3<f32>, k: vec3<f32>) -> vec3<f32> {
+  let w = u.env.z / 40.0;
+  let t = u.cam.w;
+  let flutter = cn * sin(t * (7.0 + k.x * 5.0) + k.x * 40.0) * 0.025 * (0.3 + w) * k.y;
+  return tree_wind(p) + flutter;
+}
+@vertex fn vs_leaf(v: LIn) -> LOut {
+  let p = leaf_wind(v.p, v.cn, v.k);
+  return LOut(u.vp * vec4(p, 1.0), p, v.n, v.cn, v.uv, v.k);
+}
+/// Procedural twig of leaves on a card: x = alpha, y = vein shade, z = per-leaf tint.
+fn leaf_mask(uv: vec2<f32>, seed: f32, kind: f32) -> vec3<f32> {
+  let p = vec2(uv.x - 0.5, 1.0 - uv.y);
+  if kind > 3.5 { // flower: petals around a centre, on a short stem
+    let q = (uv - vec2(0.5, 0.35)) * 2.0;
+    let r = length(q); let a = atan2(q.y, q.x);
+    let petal = 0.55 + 0.25 * cos(a * (5.0 + floor(seed * 3.0)));
+    if r < petal { return vec3(sat((petal - r) / 0.08), select(1.0, 0.75, r < 0.15), seed); }
+    if abs(uv.x - 0.5) < 0.02 && uv.y > 0.35 { return vec3(1.0, 0.5, -1.0); }
+    return vec3(0.0);
+  }
+  if kind > 2.5 { // vegetable: one broad, ruffled leaf
+    let q = (uv - vec2(0.5, 0.55)) * 2.0;
+    let r = length(q * vec2(1.0, 0.8));
+    let edge = 0.85 + 0.08 * sin(atan2(q.y, q.x) * 14.0);
+    if r < edge { return vec3(sat((edge - r) / 0.06), 1.0 - 0.3 * smoothstep(0.04, 0.0, abs(q.x)), seed); }
+    return vec3(0.0);
+  }
+  let count = select(5, 7, kind > 1.5);
+  var best = vec3(0.0);
+  for (var i = 0; i < count; i++) {
+    let t = (f32(i) + 0.5) / f32(count);
+    let side = select(-1.0, 1.0, (i & 1) == 0);
+    let hs = hash2(vec2(f32(i), seed * 13.0));
+    let anchor = vec2(sin(t * 3.0 + seed * 6.0) * 0.08, t * 0.85);
+    let ang = side * (0.6 + 0.5 * hs) + (seed - 0.5) * 0.6;
+    let len = select(0.36, 0.26, kind > 1.5) * (0.8 + 0.4 * hs) * (1.0 - t * 0.35);
+    let dir = vec2(sin(ang), cos(ang));
+    let q = p - anchor;
+    let ly = dot(q, dir) / len;                 // 0 at stem, 1 at tip
+    let lx = dot(q, vec2(dir.y, -dir.x)) / len; // across
+    var w = 0.36 * pow(max(sin(ly * PI), 0.0), 0.75);
+    if kind < 0.5 { w *= 1.0 + 0.3 * sin(ly * 18.0); } // lobed oak leaves
+    if ly > 0.0 && ly < 1.0 && abs(lx) < w {
+      let edge = sat((w - abs(lx)) / 0.03);
+      let vein = 1.0 - 0.35 * smoothstep(0.03, 0.0, abs(lx)) - 0.15 * smoothstep(0.02, 0.0, abs(fract(ly * 6.0 + abs(lx) * 4.0) - 0.5) * 0.1);
+      best = max(best, vec3(edge, vein, hs));
+    }
+  }
+  // twig
+  let tw = abs(p.x - sin(p.y * 3.0 + seed * 6.0) * 0.08);
+  if tw < 0.012 && p.y < 0.9 { best = vec3(1.0, 0.35, -1.0); }
+  return best;
+}
+@fragment fn fs_leaf(in: LOut, @builtin(front_facing) ff: bool) -> FOut {
+  let lm = leaf_mask(in.uv, in.k.x, in.k.z);
+  if lm.x < 0.15 + 0.7 * tnoise(in.pos.xy) { discard; }
+  // deciduous trees drop their leaves through autumn; flowers and vegetables die back in winter
+  let deciduous = in.k.z < 1.5;
+  if deciduous && hash2(vec2(in.k.x * 91.0, 3.0)) > u.season.y { discard; }
+  if in.k.z > 2.5 && hash2(vec2(in.k.x * 57.0, 1.0)) > max(u.season.y, 0.25) { discard; }
+  let v = normalize(u.cam.xyz - in.w);
+  var cn = normalize(in.cn);
+  if !ff { cn = -cn; }
+  let n = normalize(mix(cn, normalize(in.n), 0.55));
+  var base = vec3(0.16, 0.3, 0.07);
+  if in.k.z > 1.5 { base = vec3(0.1, 0.22, 0.05); }
+  if in.k.z > 0.5 && in.k.z < 1.5 { base = vec3(0.2, 0.33, 0.09); }
+  if in.k.z > 2.5 { base = vec3(0.3, 0.45, 0.12); }   // vegetables: pale broad leaves
+  if in.k.z > 3.5 { base = select(vec3(0.18, 0.32, 0.08), mix(vec3(0.85, 0.15, 0.2), vec3(0.95, 0.75, 0.2), in.k.x), lm.y > 0.97); } // flowers
+  var alb = srgb(base * (0.7 + 0.6 * lm.z) * lm.y);
+  if lm.z < 0.0 { alb = srgb(vec3(0.25, 0.18, 0.1)); }
+  alb = mix(alb, alb * vec3(1.4, 1.2, 0.5), sat(u.env.y)); // drought yellowing
+  if deciduous {
+    let pal = array<vec3<f32>, 4>(vec3(0.75, 0.45, 0.06), vec3(0.62, 0.18, 0.05), vec3(0.8, 0.65, 0.12), vec3(0.45, 0.28, 0.1));
+    let ac = srgb(pal[u32(hash2(vec2(in.k.x * 31.0, 7.0)) * 3.99)] * lm.y);
+    alb = mix(alb, ac, sat(u.season.x * (0.6 + 0.8 * hash2(vec2(in.k.x * 13.0, 2.0))) - 0.1));
+    if in.k.z > 0.5 && hash2(vec2(in.k.x * 77.0, 5.0)) < u.season.z * 0.7 { alb = srgb(mix(vec3(0.96, 0.92, 0.94), vec3(0.95, 0.75, 0.82), hash2(vec2(in.k.x, 9.0)))); } // apple blossom
+  }
+  if in.k.z > 2.5 { alb = mix(alb, srgb(vec3(0.28, 0.2, 0.1)), sat(u.season.w)); } // scorched by runoff or frost
+  let l = u.light.xyz;
+  let vis = shadow_fast(in.w, n);
+  let ao = mix(0.35, 1.0, sat(in.k.y));
+  var c = brdf_direct(alb, vec3(0.04), 0.5, n, v, l) * u.light_rad.rgb * vis;
+  // light transmitted through the leaf
+  let trans = (pow(sat(dot(-v, l)), 4.0) * 0.8 + sat(dot(-cn, l)) * 0.35) * vis;
+  c += alb * vec3(1.2, 1.35, 0.6) * u.light_rad.rgb * trans / PI;
+  let ind = alb * sh_irr(n) * ao;
+  c += ind;
+  c = snowy(c, sat(n.y) * 0.5);
+  return FOut(vec4(fogged(c, in.w), 1.0), vec4(oct_enc(n), 0.0, 0.55), vec4(ind, 1.0));
+}
+
+// ---------- sky ----------
+@vertex fn vs_sky(@builtin(vertex_index) i: u32) -> FsOut {
+  let p = vec2(f32((i << 1u) & 2u), f32(i & 2u)) * 2.0 - 1.0;
+  return FsOut(vec4(p, 1.0, 1.0), p);
+}
+@fragment fn fs_sky(in: FsOut) -> FOut {
+  let w = u.ivp * vec4(in.ndc, 1.0, 1.0);
+  let rd = normalize(w.xyz / w.w - u.cam.xyz);
+  var c = sky_rad(rd);
+  let sd = dot(rd, normalize(u.sun.xyz));
+  // sun disc with limb darkening
+  if sd > 0.99998 && u.sun.y > -0.02 {
+    let r = sqrt(max(0.0, 1.0 - (1.0 - sd) / (1.0 - 0.99998)));
+    let tsun = atmo_transmittance(vec3(0.0, R_GROUND + 2.0, 0.0), normalize(u.sun.xyz));
+    c += tsun * u.light_rad.w * 4000.0 * (0.4 + 0.6 * r);
+  }
+  // stars and moon at night
+  if u.misc.z > 0.0 && rd.y > 0.0 {
+    let g = floor(rd * 300.0);
+    let st = step(0.9985, hash3(g)) * hash3(g + 1.0);
+    c += vec3(st) * 0.5 * u.misc.z * sat(rd.y * 5.0);
+    if u.light.w < 0.5 {
+      let md = dot(rd, u.light.xyz);
+      if md > 0.99996 { c += vec3(0.6, 0.62, 0.66) * (0.7 + 0.3 * vnoise(rd.xy * 4000.0)) * 2.0; }
+      c += vec3(0.02, 0.025, 0.04) * pow(sat(md), 200.0);
+    }
+  }
+  c = clouds(u.cam.xyz, rd, c, in.pos.xy);
+  return FOut(vec4(c, 1.0), vec4(oct_enc(vec3(0.0, 1.0, 0.0)), 0.0, 1.0), vec4(0.0));
+}
+
+// ---------- translucent: spray, mist, droplets, rain ----------
+@fragment fn fs_blend(in: MOut) -> @location(0) vec4<f32> {
+  let v = normalize(in.w - u.cam.xyz);
+  let fwd = phase_hg(dot(v, u.light.xyz), 0.75) * 6.0;
+  let vis = select(1.0, shadow(in.w, -v, in.pos.xy), u.light.y > 0.0);
+  let c = in.c.rgb * (sh_irr(vec3(0.0, 1.0, 0.0)) * 1.3 + u.light_rad.rgb * (0.12 + fwd) * vis);
+  return vec4(fogged(c, in.w), in.c.a);
+}
+
+// ---------- shadow map generation ----------
+@vertex fn vs_shadow_mesh(v: MIn) -> @builtin(position) vec4<f32> {
+  return cascade.vp * vec4(sway_mesh(v.p, v.c.a - 1.0), 1.0);
+}
+struct SLOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32>, @location(1) k: vec3<f32> };
+@vertex fn vs_shadow_leaf(v: LIn) -> SLOut {
+  return SLOut(cascade.vp * vec4(leaf_wind(v.p, v.cn, v.k), 1.0), v.uv, v.k);
+}
+@fragment fn fs_shadow_leaf(in: SLOut) {
+  // shadow texels are larger than single leaves: a cheap lobed blob with the card's average coverage
+  let q = in.uv - vec2(0.5, 0.55);
+  let r = length(q * vec2(1.0, 0.85));
+  if r > 0.36 + 0.07 * sin(atan2(q.y, q.x) * 5.0 + in.k.x * 20.0) { discard; }
+}
+
+// ---------- ground sun-visibility + AO map (analytic, far field) ----------
+@fragment fn fs_sunvis(in: FsOut) -> @location(0) vec4<f32> {
+  let xz = SV_MIN + in.pos.xy / SV_RES * SV_SIZE;
+  let p = vec3(xz.x, 0.05, xz.y);
+  let vis = 0.5 * (analytic_vis(p, u.light.xyz, xz) + analytic_vis(p, u.light.xyz, xz + 7.3));
+  return vec4(vis, ground_ao(p), 0.0, 1.0);
+}
+
+// ---------- reflections: screen-space ray march, analytic fallback ----------
+@group(1) @binding(6) var hdr_in: texture_2d<f32>;
+@group(1) @binding(7) var gbuf_in: texture_2d<f32>;
+@group(1) @binding(8) var depth_in: texture_depth_2d;
+@group(1) @binding(18) var amb_in: texture_2d<f32>;
+@group(1) @binding(19) var ao_in: texture_2d<f32>;
+
+// ---------- ground-truth-style ambient occlusion (horizon search in screen space, half resolution) ----------
+fn world_at(px: vec2<i32>) -> vec3<f32> {
+  let d = textureLoad(depth_in, px, 0);
+  let uv = (vec2<f32>(px) + 0.5) * u.screen.zw;
+  let wh = u.ivp * vec4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, d, 1.0);
+  return wh.xyz / wh.w;
+}
+@fragment fn fs_ao(in: FsOut) -> @location(0) vec4<f32> {
+  let px = vec2<i32>(in.pos.xy * 2.0);
+  let d = textureLoad(depth_in, px, 0);
+  if d >= 1.0 { return vec4(1.0); }
+  let p = world_at(px);
+  let n = oct_dec(textureLoad(gbuf_in, px, 0).xy);
+  let dist = distance(p, u.cam.xyz);
+  let radius = 1.1;                                  // metres
+  let rpx = radius / max(dist, 0.1) * u.screen.y * 0.9;
+  if rpx < 2.0 { return vec4(1.0); }
+  let rot = tnoise(in.pos.xy) * 3.14159;
+  var occ = 0.0;
+  for (var di = 0; di < 4; di++) {
+    let a = rot + f32(di) * 0.785398;
+    let dir = vec2(cos(a), sin(a));
+    for (var si = 1; si <= 4; si++) {
+      let r = rpx * (f32(si) - 0.5 + 0.5 * tnoise(in.pos.xy + f32(si) * 7.0)) / 4.0;
+      let q = clamp(px + vec2<i32>(dir * r), vec2(0), vec2<i32>(u.screen.xy) - 1);
+      let sp = world_at(q);
+      let vv = sp - p;
+      let l = length(vv);
+      occ += sat(dot(n, vv / max(l, 1e-4)) - 0.08) * sat(1.0 - l / radius);
+    }
+  }
+  return vec4(vec3(sat(1.0 - occ / 16.0 * 1.6)), 1.0);
+}
+fn lin_depth(z: f32) -> f32 { let a = FAR / (NEAR - FAR); let b = NEAR * FAR / (NEAR - FAR); return b / (z + a); }
+@fragment fn fs_composite(in: FsOut) -> @location(0) vec4<f32> {
+  let px = vec2<i32>(in.pos.xy);
+  let base = textureLoad(hdr_in, px, 0);
+  let gb = textureLoad(gbuf_in, px, 0);
+  let d = textureLoad(depth_in, px, 0);
+  let sky = d >= 1.0;
+  var c = base.rgb;
+  if !sky {
+    // ambient occlusion darkens indirect light only, as in Unreal
+    let ao = textureSampleLevel(ao_in, samp, in.pos.xy * u.screen.zw, 0.0).r;
+    c -= textureLoad(amb_in, px, 0).rgb * (1.0 - ao);
+  }
+  let wgt = gb.z;
+  if !sky && wgt > 0.003 {
+    let uv = in.pos.xy * u.screen.zw;
+    let ndc = vec2(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
+    let wh = u.ivp * vec4(ndc, d, 1.0);
+    let p = wh.xyz / wh.w;
+    let n = oct_dec(gb.xy);
+    let v = normalize(u.cam.xyz - p);
+    let rough = gb.w;
+    var r = reflect(-v, n);
+    let j = vec3(tnoise(in.pos.xy), tnoise(in.pos.xy + 11.0), tnoise(in.pos.xy + 23.0)) - 0.5;
+    if rough > 0.12 { r = normalize(r + (j + vec3(tnoise(in.pos.xy) - 0.5)) * rough * rough * 0.9); }
+    if dot(r, n) < 0.0 { r = reflect(r, n); }
+    var hit = false; var hc = vec3(0.0);
+    if rough > 0.7 { hit = true; hc = trace(p + n * 0.03, r); } // very rough: analytic reflection only
+    var t = 0.05 + tnoise(in.pos.xy + 5.0) * 0.06;
+    var stp = 0.12;
+    var prev_t = 0.0;
+    for (var i = 0; i < select(28, 0, hit); i++) {
+      let q = p + r * t;
+      let cq = u.vp * vec4(q, 1.0);
+      if cq.w <= NEAR { break; }
+      let sq = cq.xy / cq.w;
+      let suv = vec2(sq.x * 0.5 + 0.5, 0.5 - sq.y * 0.5);
+      if any(suv < vec2(0.0)) || any(suv > vec2(1.0)) { break; }
+      let sd = textureLoad(depth_in, vec2<i32>(suv * u.screen.xy), 0);
+      let ls = lin_depth(sd);
+      let diff = cq.w - ls;
+      if diff > 0.0 && diff < 0.25 + t * 0.08 {
+        // refine between the last miss and this hit
+        var a = prev_t; var b = t;
+        for (var k = 0; k < 5; k++) {
+          let m = (a + b) * 0.5;
+          let cm = u.vp * vec4(p + r * m, 1.0);
+          let um = vec2(cm.x / cm.w * 0.5 + 0.5, 0.5 - cm.y / cm.w * 0.5);
+          let dm = cm.w - lin_depth(textureLoad(depth_in, vec2<i32>(clamp(um, vec2(0.0), vec2(0.999)) * u.screen.xy), 0));
+          if dm > 0.0 { b = m; } else { a = m; }
+        }
+        let cb = u.vp * vec4(p + r * b, 1.0);
+        let ub = vec2(cb.x / cb.w * 0.5 + 0.5, 0.5 - cb.y / cb.w * 0.5);
+        if textureLoad(depth_in, vec2<i32>(clamp(ub, vec2(0.0), vec2(0.999)) * u.screen.xy), 0) < 1.0 {
+          hc = textureSampleLevel(hdr_in, samp, ub, 0.0).rgb;
+          // fade at screen edges and for rays coming back toward the camera (unreliable in screen space)
+          let edge = sat(min(min(ub.x, 1.0 - ub.x), min(ub.y, 1.0 - ub.y)) * 8.0) * (1.0 - smoothstep(0.0, 0.35, dot(r, v))) * (1.0 - smoothstep(0.45, 0.7, rough));
+          hc = mix(trace(p + n * 0.03, r), hc, edge);
+          hit = true;
+        }
+        break;
+      }
+      prev_t = t;
+      t += stp;
+      stp *= 1.22;
+    }
+    if !hit { hc = trace(p + n * 0.03, r); }
+    c += hc * wgt;
+  }
+  // never let a NaN/Inf escape into bloom and exposure
+  if any(c != c) || any(abs(c) > vec3(6.0e4)) { c = vec3(0.0); }
+  c = max(c, vec3(0.0));
+  // sky luminance mask for light shafts
+  let shaft = select(0.0, min(luma(c), 60.0), sky);
+  return vec4(c, shaft);
+}
+
+// ---------- nozzle view: what the spray fan hits (read back by the sim) ----------
+// r = surface index + incidence cosine (fraction), or -1 occluder / -2 ground; g,b = surface metres; a = distance
+fn nz_cos(w: vec3<f32>, n: vec3<f32>) -> f32 { return clamp(abs(dot(normalize(w - u.cam.xyz), n)), 0.3, 0.999); }
+@fragment fn fs_nz_surf(in: SOut) -> @location(0) vec4<f32> {
+  let m = in.uv * s.size.xy;
+  if u32(s.n.w) == 10u && length(m - s.size.xy * 0.5) > s.size.x * 0.5 { discard; }
+  return vec4(s.o.w + nz_cos(in.w, s.n.xyz), m, distance(in.w, u.cam.xyz));
+}
+@fragment fn fs_nz_mesh(in: MOut) -> @location(0) vec4<f32> {
+  let mat = in.c.a - 1.0;
+  let wp = in.w;
+  let t = distance(wp, u.cam.xyz);
+  if (abs(mat - 5.0) < 0.5 || abs(mat - 3.0) < 0.5) && wp.x > 10.7 && wp.x < 15.42 && wp.z > 6.25 && wp.z < 8.3 && wp.y < 1.35 {
+    let n = normalize(in.n);
+    return vec4(16.0 + nz_cos(wp, n), car_uv(wp, n), t);
+  }
+  return vec4(-1.0, 0.0, 0.0, t);
+}
+@fragment fn fs_nz_ground(in: GOut) -> @location(0) vec4<f32> { return vec4(-2.0, 0.0, 0.0, distance(in.w, u.cam.xyz)); }
+// ---------- grass: GPU culling + per-blade bake (compute), Bezier blades (vertex) ----------
+// The compute pass does all per-blade work once per frame (clumping, wind, trampling, colour);
+// the vertex shader only evaluates the curve, like Ghost of Tsushima's grass.
+struct BladeData { a: vec4<f32>, b: vec4<f32>, c: vec4<f32> }; // a: base.x, base.z, height, facing + 10*lod; b: lean.xy, packed colour, width; c: fog (rg, b+extinction as half2), sun visibility, ao
+@group(1) @binding(3) var<storage, read> blades: array<BladeData>;
+@group(1) @binding(13) var<storage, read_write> blades_out: array<BladeData>;
+@group(1) @binding(14) var<storage, read_write> args: array<atomic<u32>, 12>;
+@group(0) @binding(20) var trample_tex: texture_2d<f32>; // (real time flattened, direction)
+
+const CULL_W: u32 = 800u;   // 80 m window of 10 cm cells around the camera
+const MAX_D: f32 = 38.0;
+
+fn bake_blade(cx: i32, cz: i32, b: u32, lod: u32, cnt: u32, t: vec4<u32>) -> BladeData {
+  let ux = u32(cx); let uz = u32(cz);
+  let seed = vec2(hashu(ux, uz, b * 16u + 1u) * 97.0, hashu(ux, uz, b * 16u + 2u) * 89.0); // decorrelated seed
+  let jit = vec2(hashu(ux, uz, b * 16u + 3u), hashu(ux, uz, b * 16u + 4u));
+  let base = (vec2(f32(cx), f32(cz)) + jit) / 10.0;
+  // clumps: neighbouring blades share facing, lean and tint
+  let vc = voronoi(base * 2.4);
+  let fa = fract(mix(hash2(seed + 5.0), vc.y, 0.5)) * 6.2832;
+  let h = f32(t.r) / 1000.0 * (0.65 + 0.7 * hashu(ux, uz, b * 16u + 5u)) * (0.85 + 0.3 * vc.y);
+  let wide = select(select(3.0, 1.7, lod == 1u), 1.0, lod == 0u) * select(1.0, 1.4, cnt == 1u);
+  let w0 = (0.0035 + 0.003 * hash2(seed + 9.0)) * wide;
+  // lean: mower stripes, clump, randomness, wind gusts, flutter, trampling
+  let ss = f32(t.b & 63u) / 63.0;
+  var lean = stripe_dir(t.b >> 6u) * ss * 0.55 + (hash22(vec2(vc.y, 1.0)) - 0.5) * 0.45 + (jit - 0.5) * 0.3;
+  let tm = u.cam.w; let wv = u.env.z / 40.0;
+  let gust = smoothstep(0.35, 0.8, fbm2(base * 0.11 - wind_dir() * tm * (0.3 + wv * 0.7)));
+  lean += wind_dir() * (0.12 + gust * 1.1) * wv;
+  lean += vec2(-sin(fa), cos(fa)) * sin(tm * (2.5 + hash2(seed) * 2.0) + hash2(seed + 1.0) * 6.28) * 0.07 * (0.25 + wv);
+  let dp = base - u.player.xz;
+  let dd = length(dp);
+  if dd < u.player.w { lean += dp / max(dd, 1e-3) * (1.0 - dd / u.player.w) * 1.6; }
+  // trampled grass lies down along the walking direction, then springs back with a small overshoot
+  let tr = textureLoad(trample_tex, vec2(cx, cz), 0).xy;
+  let age = u.frame.w - tr.x;
+  if age >= 0.0 && age < 40.0 {
+    let f = exp(-age / 7.0) * (1.0 - 0.3 * sin(age * 2.2) * exp(-age / 2.5));
+    lean += vec2(cos(tr.y), sin(tr.y)) * f * 1.7 + (jit - 0.5) * f * 0.6;
+  }
+  // colour (display-referred; linearised in the vertex shader)
+  let hp = f32(t.g) / 255.0;
+  var c = mix(vec3(0.45, 0.38, 0.2), vec3(0.12, 0.25, 0.055), hp * (1.0 - 0.8 * u.env.y));
+  if (t.a & 15u) == 1u { c = mix(c, vec3(0.32, 0.33, 0.14), 0.4); }
+  c *= (0.8 + 0.35 * vc.y) * (0.85 + 0.3 * vec3(hash2(seed + 7.0), hash2(seed + 8.0), 0.5));
+  var flower = 0.0;
+  if (t.a & 15u) == 1u { let f = hash2(seed + 9.0); flower = select(select(select(0.0, 3.0, f < 0.11), 2.0, f < 0.09), 1.0, f < 0.06); }
+  // weeds (bits 4-5): dandelion rosettes with yellow heads, clover (low, rounded, darker, white heads), moss/crabgrass
+  let weed = (t.a >> 4u) & 3u;
+  var hh0 = h;
+  if weed == 1u { c = vec3(0.1, 0.24, 0.05); hh0 = min(h, 0.06) + 0.05 * hash2(seed + 3.0); if hash2(seed + 11.0) < 0.35 { flower = 1.0; hh0 = 0.12 + 0.08 * hash2(seed + 4.0); } }
+  if weed == 2u { c = vec3(0.09, 0.22, 0.07); hh0 = min(h, 0.05); if hash2(seed + 12.0) < 0.15 { flower = 2.0; } }
+  if weed == 3u { c = mix(c, vec3(0.3, 0.36, 0.1), 0.6); hh0 = min(h, 0.025); }
+  // a dull mower blade leaves grey-white torn tips
+  if (t.a & 128u) != 0u { c = mix(c, vec3(0.5, 0.5, 0.42), 0.35); }
+  var hh = hh0;
+  if t.r > 110u && hash2(seed + 21.0) < 0.05 { flower = 3.5; hh = h * 1.35; } // seed heads in long grass
+  let packed = pack4x8unorm(vec4(min(c * 2.0, vec3(1.0)), (flower + 0.5) / 4.0));
+  // lighting terms evaluated once per blade (not per vertex): shadow at mid height, ground AO, fog
+  let mid = vec3(base.x + lean.x * hh * 0.4, hh * 0.55, base.y + lean.y * hh * 0.4);
+  let vis = shadow_fast(mid, vec3(0.0, 1.0, 0.0));
+  let ao = sv(base).g;
+  let fg = fog_parts(mid);
+  // half floats keep the full HDR range of the fog in-scatter (8-bit clipped per channel and banded)
+  let f0 = pack2x16float(fg.rg);
+  let f1 = pack2x16float(vec2(fg.b, fg.a));
+  return BladeData(vec4(base.x, base.y, hh, fa + f32(lod) * 10.0), vec4(lean, bitcast<f32>(packed), w0), vec4(bitcast<f32>(f0), bitcast<f32>(f1), vis, ao));
+}
+
+@compute @workgroup_size(64) fn cs_grass(@builtin(global_invocation_id) id: vec3<u32>) {
+  let i = id.x;
+  if i >= CULL_W * CULL_W { return; }
+  let cx = i32(u.grass.x) + i32(i % CULL_W);
+  let cz = i32(u.grass.y) + i32(i / CULL_W);
+  if cx < 0 || cz < 0 || cx >= 1350 || cz >= 600 { return; }
+  let t = textureLoad(turf, vec2(cx, cz), 0);
+  if (t.a & 15u) > 1u || t.r < 8u { return; }
+  let c = (vec2(f32(cx), f32(cz)) + 0.5) / 10.0;
+  let d = distance(c, u.cam.xz);
+  if d > MAX_D { return; }
+  let h = f32(t.r) / 1000.0;
+  if d > 1.2 {
+    let pc = u.vp * vec4(c.x, h * 0.5, c.y, 1.0);
+    let r = 0.12 + h;
+    if pc.w < -r { return; }
+    let m = r * 2.0 / max(pc.w, 0.05) + 0.04;
+    if abs(pc.x) > pc.w * (1.0 + m) + r || abs(pc.y) > pc.w * (1.0 + m) + r { return; }
+  }
+  var caps = array<u32, 3>(96000u, 160000u, 192000u);
+  var base = array<u32, 3>(0u, 96000u, 256000u);
+  let q = u.grass.w;
+  var lod = 2u; var n = 1u;
+  let r0 = select(select(7.0, 5.5, q < 1.5), 4.5, q < 0.5);
+  if d < r0 { lod = 0u; n = select(select(16u, 12u, q < 1.5), 8u, q < 0.5); }
+  else if d < 15.0 { lod = 1u; n = select(3u, 2u, q < 1.5); }
+  else if d < 24.0 && q > 1.5 { n = 2u; }
+  for (var b = 0u; b < n; b++) {
+    let slot = atomicAdd(&args[lod * 4u + 1u], 1u);
+    if slot >= caps[lod] { atomicSub(&args[lod * 4u + 1u], 1u); return; }
+    blades_out[base[lod] + slot] = bake_blade(cx, cz, b, lod, n, t);
+  }
+}
+
+struct Blade { p: vec3<f32>, n: vec3<f32>, col: vec3<f32>, s: f32, xs: f32 };
+fn blade_vertex(bd: BladeData, vi: u32) -> Blade {
+  let lod = u32(bd.a.w / 10.0);
+  let fa = bd.a.w - f32(lod) * 10.0;
+  let segs = select(select(2u, 4u, lod == 1u), 7u, lod == 0u);
+  let h = bd.a.z; let lean = bd.b.xy;
+  let L = min(length(lean), 1.3);
+  let level = min(vi / 2u, segs);
+  let tip = vi >= 2u * segs;
+  let s = select(f32(level) / f32(segs), 1.0, tip);
+  let xs = select(select(-1.0, 1.0, (vi & 1u) == 1u), 0.0, tip);
+  // blades twist slightly along their length
+  let tw = (hash2(bd.a.xy * 53.0) - 0.5) * 1.3;
+  let side = vec3(cos(fa + tw * s), 0.0, sin(fa + tw * s));
+  let p1 = vec3(lean.x * h * 0.15, h * 0.62, lean.y * h * 0.15);
+  let p2 = vec3(lean.x * h * 0.85, h * max(1.0 - 0.42 * L * L, 0.2), lean.y * h * 0.85);
+  let pos = 2.0 * (1.0 - s) * s * p1 + s * s * p2;
+  let tng = normalize(2.0 * (1.0 - s) * p1 + 2.0 * s * (p2 - p1) + vec3(0.0, 1e-4, 0.0));
+  // width: narrow sheath at the base, near-parallel sides, long taper to a sharp tip
+  let width = bd.b.w * pow(max(1.0 - s * s * s, 0.0), 0.7) * (0.7 + 0.3 * smoothstep(0.0, 0.12, s));
+  var o: Blade;
+  o.p = vec3(bd.a.x, 0.0, bd.a.y) + pos + side * xs * width;
+  var nrm = normalize(cross(tng, side));
+  if dot(nrm.xz, u.cam.xz - bd.a.xy) < 0.0 { nrm = -nrm; }
+  // V-shaped cross-section: the two halves face slightly outward
+  o.n = normalize(nrm * 0.9 + side * xs * 0.44 + vec3(0.0, 0.15, 0.0));
+  let pk = unpack4x8unorm(bitcast<u32>(bd.b.z));
+  var c = pk.rgb * 0.5;
+  let tipv = hash2(bd.a.xy * 37.0);
+  // far LODs are a few pixels wide: no tip tint there or it reads as yellow speckle
+  c = mix(c * vec3(0.9, 0.95, 0.8), c * vec3(1.15, 1.08, 0.75), smoothstep(0.55, 1.0, s) * (0.3 + 0.4 * tipv) * select(0.25, 1.0, lod == 0u));
+  let flower = pk.a * 4.0;
+  if flower > 0.75 && s > 0.9 {
+    if flower > 3.25 { c = vec3(0.6, 0.52, 0.32); }                 // seed head
+    else if flower < 1.5 { c = vec3(0.9, 0.78, 0.1); }              // buttercup
+    else if flower < 2.5 { c = vec3(0.9, 0.9, 0.92); }              // daisy
+    else { c = vec3(0.5, 0.25, 0.7); }                              // clover
+  }
+  o.col = srgb(snowy(c, s));
+  o.s = s;
+  o.xs = xs;
+  return o;
+}
+fn fog_parts(wp: vec3<f32>) -> vec4<f32> {
+  let dv = wp - u.cam.xyz;
+  let d = length(dv);
+  let rd = dv / max(d, 1e-4);
+  var integ = u.fog.x * exp(-u.fog.y * u.cam.y) * d;
+  if abs(dv.y) > 0.01 { integ *= (1.0 - exp(-u.fog.y * dv.y)) / (u.fog.y * dv.y); }
+  let ext = exp(-integ - d * 0.000012);
+  let ins = sky_rad(normalize(vec3(rd.x, max(rd.y, 0.03), rd.z))) + u.light_rad.rgb * phase_hg(dot(rd, u.light.xyz), 0.72) * 0.6;
+  return vec4(ins * (1.0 - ext), ext);
+}
+
+struct GrOut {
+  @builtin(position) pos: vec4<f32>,
+  @location(0) w: vec3<f32>,
+  @location(1) n: vec3<f32>,
+  @location(2) col: vec3<f32>,
+  @location(3) a: vec3<f32>,   // sun visibility, ambient occlusion, height along blade
+  @location(4) fog: vec4<f32>,
+  @location(5) xs: f32,
+};
+@vertex fn vs_grass(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> GrOut {
+  let bd = blades[ii];
+  let b = blade_vertex(bd, vi);
+  let ao = mix(0.22, 1.0, pow(b.s, 0.7)) * bd.c.w;
+  let vis = bd.c.z * mix(0.75, 1.0, b.s); // lower blade parts sit in the turf's own shade
+  let fb = unpack2x16float(bitcast<u32>(bd.c.y));
+  let fog = vec4(unpack2x16float(bitcast<u32>(bd.c.x)), fb.x, fb.y);
+  return GrOut(u.vp * vec4(b.p, 1.0), b.p, b.n, b.col, vec3(vis, ao, b.s), fog, b.xs);
+}
+@fragment fn fs_grass(in: GrOut) -> FOut {
+  let v = normalize(u.cam.xyz - in.w);
+  var n = normalize(in.n);
+  if dot(n, v) < 0.0 { n = -n; }
+  let l = u.light.xyz;
+  let vis = in.a.x;
+  // lighter midrib, darker translucent edges
+  let col = in.col * (1.0 + 0.18 * smoothstep(0.3, 0.0, abs(in.xs)) - 0.12 * smoothstep(0.7, 1.0, abs(in.xs)));
+  var c = brdf_direct(col, vec3(0.025), 0.55, n, v, l) * u.light_rad.rgb * vis;
+  // translucency: backlit blades glow
+  let back = (pow(sat(dot(-v, l)), 4.0) * 0.7 + 0.1) * sat(-dot(n, l) + 0.3) * in.a.z;
+  c += col * vec3(1.15, 1.3, 0.55) * u.light_rad.rgb * back * vis / PI;
+  let ind = col * sh_irr(n) * in.a.y;
+  c += ind;
+  c *= 1.0 - 0.2 * u.fog.w;
+  return fout(c * in.fog.a + in.fog.rgb, n, 0.0, 0.6, ind * in.fog.a);
+}
+@vertex fn vs_grass_shadow(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> @builtin(position) vec4<f32> {
+  return cascade.vp * vec4(blade_vertex(blades[ii], vi).p, 1.0);
+}

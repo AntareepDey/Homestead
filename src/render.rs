@@ -1,0 +1,1253 @@
+//! Frame graph (per frame):
+//! grass cull (compute) → sky-view LUT → SH ambient (compute) → [sun-visibility map] → 2 shadow cascades
+//! → main pass (jittered, HDR + G-buffer + indirect light) → GTAO (half res) → reflections composite
+//! (SSR + analytic fallback, AO on indirect light) → TAAU to output resolution (history ping-pong)
+//! → bloom down chain → eye adaptation (compute) → bloom up chain → light shafts → AgX final + RCAS.
+use crate::mesh::*;
+use crate::sim::*;
+use glam::Vec3;
+use wgpu::util::DeviceExt;
+
+const HDR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+pub const SHADOW_RES: u32 = 2048;
+const BLOOM_MIPS: u32 = 6;
+const CULL_W: u32 = 800;
+const GRASS_BASE: [u64; 3] = [0, 96_000, 256_000];
+const GRASS_CAP: [u64; 3] = [96_000, 160_000, 192_000];
+const GRASS_VERTS: [u32; 3] = [15, 9, 5];
+pub const SUN_I: f32 = 20.0;
+/// Profiled passes, in order (see `Gpu::draw`).
+pub const PROF_NAMES: [&str; 15] = ["cull", "lut", "sh", "sunvis", "shadow0", "shadow1", "main", "ao", "composite", "taa", "bloom_down0", "exposure", "bloom_up0", "god", "final"];
+const PROF_SLOTS: usize = 15;
+/// Nozzle view: one row of texels across the spray fan.
+pub const NZ_W: u32 = 64;
+
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct Uniforms {
+    pub vp: [[f32; 4]; 4],
+    pub ivp: [[f32; 4]; 4],
+    pub light_vp0: [[f32; 4]; 4],
+    pub light_vp1: [[f32; 4]; 4],
+    pub cam: [f32; 4],
+    pub light: [f32; 4],
+    pub light_rad: [f32; 4],
+    pub sun: [f32; 4],
+    pub fog: [f32; 4],
+    pub env: [f32; 4],
+    pub grass: [f32; 4],
+    pub player: [f32; 4],
+    pub screen: [f32; 4],
+    pub misc: [f32; 4],
+    pub frame: [f32; 4],
+    pub fx: [f32; 4],
+    pub wind: [f32; 4],
+    pub season: [f32; 4],
+    pub dig: [f32; 4],
+}
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct PostU {
+    pub sun_uv: [f32; 4],
+    pub params: [f32; 4],
+    pub sizes: [f32; 4],
+    pub expo: [f32; 4],
+    pub taa: [f32; 4],
+    pub ivp: [[f32; 4]; 4],
+    pub prev_vp: [[f32; 4]; 4],
+    pub dof: [f32; 4],
+}
+
+/// Sun transmittance through the atmosphere (same model as the shaders), for direct light colour.
+pub fn sun_transmittance(sun: Vec3) -> Vec3 {
+    const RG: f32 = 6_360_000.0;
+    const RT: f32 = 6_460_000.0;
+    if sun.y < -0.12 {
+        return Vec3::ZERO;
+    }
+    let ro = Vec3::new(0.0, RG + 2.0, 0.0);
+    let b = ro.dot(sun);
+    let dg = b * b - (ro.length_squared() - RG * RG);
+    if dg > 0.0 && -b - dg.sqrt() > 0.0 {
+        return Vec3::ZERO;
+    }
+    let t = -b + (b * b - (ro.length_squared() - RT * RT)).sqrt();
+    let n = 48;
+    let dt = t / n as f32;
+    let mut od = Vec3::ZERO;
+    for i in 0..n {
+        let h = (ro + sun * (i as f32 + 0.5) * dt).length() - RG;
+        let r = (-h / 8000.0).exp();
+        let m = (-h / 1200.0).exp();
+        let o = (1.0 - (h - 25000.0).abs() / 15000.0).max(0.0);
+        od += (Vec3::new(5.802e-6, 13.558e-6, 33.1e-6) * r + Vec3::splat(4.44e-6 * m) + Vec3::new(0.65e-6, 1.881e-6, 0.085e-6) * o) * dt;
+    }
+    Vec3::new((-od.x).exp(), (-od.y).exp(), (-od.z).exp())
+}
+
+/// Tileable 64³ cloud noise: r = Perlin-Worley base shape, g = Worley fbm detail.
+fn cloud_noise() -> Vec<u8> {
+    const N: i32 = 64;
+    let h3 = |x: i32, y: i32, z: i32, s: u64| (hash(s ^ hash((x as u64) ^ hash((y as u64) ^ hash(z as u64)))) >> 40) as f32 / 16_777_216.0;
+    let value = |p: Vec3, per: i32, s: u64| {
+        let i = p.floor();
+        let f = p - i;
+        let f = f * f * (Vec3::splat(3.0) - 2.0 * f);
+        let w = |a: i32| a.rem_euclid(per);
+        let (x, y, z) = (i.x as i32, i.y as i32, i.z as i32);
+        let c = |dx: i32, dy: i32, dz: i32| h3(w(x + dx), w(y + dy), w(z + dz), s);
+        let l = |a: f32, b: f32, t: f32| a + (b - a) * t;
+        l(l(l(c(0, 0, 0), c(1, 0, 0), f.x), l(c(0, 1, 0), c(1, 1, 0), f.x), f.y), l(l(c(0, 0, 1), c(1, 0, 1), f.x), l(c(0, 1, 1), c(1, 1, 1), f.x), f.y), f.z)
+    };
+    let worley = |p: Vec3, per: i32, s: u64| {
+        let i = p.floor();
+        let mut d = 9.0f32;
+        for dz in -1..=1 {
+            for dy in -1..=1 {
+                for dx in -1..=1 {
+                    let c = i + Vec3::new(dx as f32, dy as f32, dz as f32);
+                    let (x, y, z) = ((c.x as i32).rem_euclid(per), (c.y as i32).rem_euclid(per), (c.z as i32).rem_euclid(per));
+                    let fp = c + Vec3::new(h3(x, y, z, s), h3(x, y, z, s + 1), h3(x, y, z, s + 2));
+                    d = d.min((fp - p).length());
+                }
+            }
+        }
+        d.min(1.0)
+    };
+    let mut out = vec![0u8; (N * N * N * 4) as usize];
+    for z in 0..N {
+        for y in 0..N {
+            for x in 0..N {
+                let p = Vec3::new(x as f32, y as f32, z as f32) / N as f32;
+                let perlin = 0.5 * value(p * 4.0, 4, 1) + 0.25 * value(p * 8.0, 8, 2) + 0.125 * value(p * 16.0, 16, 3) + 0.0625 * value(p * 32.0, 32, 4);
+                let w4 = 1.0 - worley(p * 4.0, 4, 10);
+                let w8 = 1.0 - worley(p * 8.0, 8, 20);
+                let w16 = 1.0 - worley(p * 16.0, 16, 30);
+                let base = (perlin * 1.07 + (w4 * 0.625 + w8 * 0.25 + w16 * 0.125) * 0.55 - 0.32).clamp(0.0, 1.0);
+                let detail = w8 * 0.5 + w16 * 0.35 + (1.0 - worley(p * 32.0, 32, 40)) * 0.15;
+                let i = ((z * N * N + y * N + x) * 4) as usize;
+                out[i] = (base * 255.0) as u8;
+                out[i + 1] = (detail * 255.0) as u8;
+                out[i + 2] = (perlin * 255.0) as u8;
+                out[i + 3] = 255;
+            }
+        }
+    }
+    out
+}
+
+#[allow(clippy::too_many_arguments)]
+fn tex2d(device: &wgpu::Device, w: u32, h: u32, format: wgpu::TextureFormat, usage: wgpu::TextureUsages, mips: u32, samples: u32, layers: u32) -> wgpu::Texture {
+    device.create_texture(&wgpu::TextureDescriptor {
+        label: None,
+        size: wgpu::Extent3d { width: w.max(1), height: h.max(1), depth_or_array_layers: layers },
+        mip_level_count: mips,
+        sample_count: samples,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    })
+}
+#[allow(clippy::too_many_arguments)]
+fn write_rect(q: &wgpu::Queue, t: &wgpu::Texture, x: usize, y: usize, w: usize, h: usize, bpp: usize, data: &[u8]) {
+    q.write_texture(
+        wgpu::TexelCopyTextureInfo { texture: t, mip_level: 0, origin: wgpu::Origin3d { x: x as u32, y: y as u32, z: 0 }, aspect: wgpu::TextureAspect::All },
+        data,
+        wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some((w * bpp) as u32), rows_per_image: None },
+        wgpu::Extent3d { width: w as u32, height: h as u32, depth_or_array_layers: 1 },
+    );
+}
+fn tv(t: &wgpu::Texture) -> wgpu::TextureView {
+    t.create_view(&Default::default())
+}
+
+struct Targets {
+    iw: u32,
+    ih: u32,
+    color: wgpu::TextureView,
+    gbuf: wgpu::TextureView,
+    amb: wgpu::TextureView,
+    depth: wgpu::TextureView,
+    ao: wgpu::TextureView,
+    hdr2: wgpu::TextureView,
+    hist: [wgpu::TextureView; 2],
+    bloom: Vec<wgpu::TextureView>,
+    god: wgpu::TextureView,
+    g_comp: wgpu::BindGroup,
+    g_ao: wgpu::BindGroup,
+    g_taa: [wgpu::BindGroup; 2],
+    g_down0: [wgpu::BindGroup; 2],
+    g_down: Vec<wgpu::BindGroup>,
+    g_up: Vec<wgpu::BindGroup>,
+    g_exp: wgpu::BindGroup,
+    g_god: wgpu::BindGroup,
+    g_final: [wgpu::BindGroup; 2],
+}
+
+struct Layouts {
+    comp: wgpu::BindGroupLayout,
+    aol: wgpu::BindGroupLayout,
+    taa: wgpu::BindGroupLayout,
+    post: wgpu::BindGroupLayout,
+    fin: wgpu::BindGroupLayout,
+    exp: wgpu::BindGroupLayout,
+}
+
+pub struct Gpu {
+    _instance: wgpu::Instance, // Chromium aborts mapAsync once the instance is gone
+    surface: wgpu::Surface<'static>,
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    config: wgpu::SurfaceConfiguration,
+    pub quality: u32,
+    /// Dev: bit mask of passes to skip (profiling). 1 grass, 2 shadows, 4 leaves, 8 static meshes, 16 ao, 32 composite, 64 bloom, 128 taa, 256 cull, 512 sky
+    pub skip: u32,
+    frame: u64,
+    /// GPU timestamp profiler (when the adapter exposes timestamp-query)
+    prof: Option<(wgpu::QuerySet, wgpu::Buffer, wgpu::Buffer)>,
+    prof_busy: std::rc::Rc<std::cell::Cell<bool>>,
+    pub prof_ms: std::rc::Rc<std::cell::RefCell<Vec<f64>>>,
+    prof_on: bool,
+    ubuf: wgpu::Buffer,
+    pbuf: wgpu::Buffer,
+    cascade_bufs: [wgpu::Buffer; 2],
+    turf: wgpu::Texture,
+    trample: wgpu::Texture,
+    c1_mat: [[f32; 4]; 4],
+    reset: u32,
+    sunvis: wgpu::TextureView,
+    sky_lut: wgpu::TextureView,
+    shadow_layers: [wgpu::TextureView; 2],
+    args: wgpu::Buffer,
+    expo: wgpu::Buffer,
+    surfs: Vec<(wgpu::Texture, wgpu::Texture, wgpu::Texture, wgpu::BindGroup)>,
+    snow_tex: wgpu::Texture,
+    leaf_tex: wgpu::Texture,
+    nz_ubuf: wgpu::Buffer,
+    g_nz: wgpu::BindGroup,
+    nz_color: wgpu::Texture,
+    nz_depth: wgpu::TextureView,
+    nz_read: wgpu::Buffer,
+    nz_busy: std::rc::Rc<std::cell::Cell<bool>>,
+    /// Nozzle-view samples (NZ_W texels of [id+cos, u, v, t]) once the readback lands.
+    pub nz_out: std::rc::Rc<std::cell::RefCell<Option<Vec<[f32; 4]>>>>,
+    p_nz_surf: wgpu::RenderPipeline,
+    p_nz_mesh: wgpu::RenderPipeline,
+    p_nz_ground: wgpu::RenderPipeline,
+    static_vb: wgpu::Buffer,
+    static_lot: u32,
+    /// static geometry sorted into spatial tiles, frustum-culled per view and per shadow cascade
+    static_chunks: Vec<Chunk>,
+    hist_fmt: wgpu::TextureFormat,
+    leaf_vb: wgpu::Buffer,
+    chunks: Vec<Chunk>,
+    dyn_vb: wgpu::Buffer,
+    /// slowly changing props (plants, placed items, hedge growth…): uploaded only when rebuilt
+    props_vb: wgpu::Buffer,
+    props_n: u32,
+    sampler: wgpu::Sampler,
+    g_scene: wgpu::BindGroup,
+    g_atmo: wgpu::BindGroup,
+    g_shc: wgpu::BindGroup,
+    g_sv: wgpu::BindGroup,
+    g_cull0: wgpu::BindGroup,
+    g_cull1: wgpu::BindGroup,
+    g_sg: [wgpu::BindGroup; 2],
+    g_grass: [wgpu::BindGroup; 3],
+    layouts: Layouts,
+    p_cull: wgpu::ComputePipeline,
+    p_sh: wgpu::ComputePipeline,
+    p_exp: wgpu::ComputePipeline,
+    p_lut: wgpu::RenderPipeline,
+    p_sunvis: wgpu::RenderPipeline,
+    p_sh_mesh: wgpu::RenderPipeline,
+    p_sh_leaf: wgpu::RenderPipeline,
+    #[allow(dead_code)] // grass shadow casting is off by default (see draw)
+    p_sh_grass: wgpu::RenderPipeline,
+    p_ground: wgpu::RenderPipeline,
+    p_surf: wgpu::RenderPipeline,
+    p_mesh: wgpu::RenderPipeline,
+    p_leaf: wgpu::RenderPipeline,
+    p_grass: wgpu::RenderPipeline,
+    p_sky: wgpu::RenderPipeline,
+    p_blend: wgpu::RenderPipeline,
+    p_comp: wgpu::RenderPipeline,
+    p_down_first: wgpu::RenderPipeline,
+    p_down: wgpu::RenderPipeline,
+    p_up: wgpu::RenderPipeline,
+    p_god: wgpu::RenderPipeline,
+    p_final: wgpu::RenderPipeline,
+    p_ao: wgpu::RenderPipeline,
+    p_taa: wgpu::RenderPipeline,
+    t: Targets,
+    /// Photo mode: RGBA pixels land here once the GPU readback completes.
+    pub photo: std::rc::Rc<std::cell::RefCell<Option<Vec<u8>>>>,
+}
+
+use wgpu::{BindGroupLayoutEntry as E, BindingType as B, ShaderStages as St};
+fn ent(binding: u32, visibility: St, ty: B) -> E {
+    E { binding, visibility, ty, count: None }
+}
+fn ub() -> B {
+    B::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None }
+}
+fn sb(read_only: bool) -> B {
+    B::Buffer { ty: wgpu::BufferBindingType::Storage { read_only }, has_dynamic_offset: false, min_binding_size: None }
+}
+fn tx(st: wgpu::TextureSampleType, dim: wgpu::TextureViewDimension, ms: bool) -> B {
+    B::Texture { sample_type: st, view_dimension: dim, multisampled: ms }
+}
+fn txf() -> B {
+    tx(wgpu::TextureSampleType::Float { filterable: true }, wgpu::TextureViewDimension::D2, false)
+}
+fn bge(binding: u32, resource: wgpu::BindingResource<'_>) -> wgpu::BindGroupEntry<'_> {
+    wgpu::BindGroupEntry { binding, resource }
+}
+
+/// Foliage chunks overlapping a view: frustum (perspective) or cascade box (orthographic), as merged vertex ranges.
+fn visible_ranges(chunks: &[Chunk], m: glam::Mat4, ortho_r: Option<f32>) -> Vec<(u32, u32)> {
+    let rows = [m.row(0), m.row(1), m.row(2), m.row(3)];
+    let planes = [rows[3] + rows[0], rows[3] - rows[0], rows[3] + rows[1], rows[3] - rows[1], rows[2], rows[3] - rows[2]];
+    let mut out: Vec<(u32, u32)> = Vec::new();
+    for ch in chunks {
+        let vis = match ortho_r {
+            Some(r) => {
+                let p = m * ch.c.extend(1.0);
+                let k = 1.0 + ch.r / r;
+                p.x.abs() < k && p.y.abs() < k
+            }
+            None => planes.iter().all(|pl| {
+                let n = pl.truncate();
+                (n.dot(ch.c) + pl.w) / n.length() > -ch.r
+            }),
+        };
+        if vis {
+            match out.last_mut() {
+                Some(l) if l.0 + l.1 == ch.start => l.1 += ch.count,
+                _ => out.push((ch.start, ch.count)),
+            }
+        }
+    }
+    out
+}
+
+/// Sort static triangles into spatial tiles (12 m on the lot, 60 m for the horizon scenery) so whole tiles can be
+/// frustum-culled. Lot triangles stay before `split`, so shadow passes can still skip the horizon.
+fn tile_static(geo: Vec<V>, split: usize) -> (Vec<V>, Vec<Chunk>) {
+    let mut tris: Vec<(u64, [V; 3])> = geo
+        .chunks_exact(3)
+        .enumerate()
+        .map(|(k, t)| {
+            let c = (Vec3::from(t[0].p) + Vec3::from(t[1].p) + Vec3::from(t[2].p)) / 3.0;
+            let far = k * 3 >= split;
+            let sz = if far { 60.0 } else { 12.0 };
+            let (tx, tz) = (((c.x + 2000.0) / sz) as u64, ((c.z + 2000.0) / sz) as u64);
+            ((far as u64) << 40 | tx << 20 | tz, [t[0], t[1], t[2]])
+        })
+        .collect();
+    tris.sort_by_key(|t| t.0);
+    let mut out = Vec::with_capacity(geo.len());
+    let mut chunks: Vec<Chunk> = vec![];
+    let mut i = 0;
+    while i < tris.len() {
+        let key = tris[i].0;
+        let start = out.len() as u32;
+        let (mut lo, mut hi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
+        while i < tris.len() && tris[i].0 == key {
+            for v in &tris[i].1 {
+                lo = lo.min(Vec3::from(v.p));
+                hi = hi.max(Vec3::from(v.p));
+                out.push(*v);
+            }
+            i += 1;
+        }
+        chunks.push(Chunk { start, count: out.len() as u32 - start, c: (lo + hi) * 0.5, r: (hi - lo).length() * 0.5 + 1.2 }); // margin: crowns and trunks sway in the wind
+    }
+    (out, chunks)
+}
+
+struct Pd<'a> {
+    m: &'a wgpu::ShaderModule,
+    vs: &'a str,
+    fs: Option<&'a str>,
+    layout: &'a wgpu::PipelineLayout,
+    vb: Option<wgpu::VertexBufferLayout<'a>>,
+    strip: bool,
+    targets: Vec<Option<wgpu::ColorTargetState>>,
+    depth: Option<(bool, wgpu::CompareFunction, bool)>,
+    samples: u32,
+    a2c: bool,
+}
+
+impl Gpu {
+    pub async fn new(canvas: web_sys::OffscreenCanvas) -> Result<Self, String> {
+        let (w, h) = (canvas.width().max(1), canvas.height().max(1));
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor { backends: wgpu::Backends::BROWSER_WEBGPU, ..wgpu::InstanceDescriptor::new_without_display_handle() });
+        let surface = instance.create_surface(wgpu::SurfaceTarget::OffscreenCanvas(canvas)).map_err(|e| e.to_string())?;
+        let adapter = instance
+            .request_adapter(&wgpu::RequestAdapterOptions { power_preference: wgpu::PowerPreference::HighPerformance, compatible_surface: Some(&surface), ..Default::default() })
+            .await
+            .map_err(|e| e.to_string())?;
+        let ts = adapter.features().contains(wgpu::Features::TIMESTAMP_QUERY);
+        let rg11 = adapter.features().contains(wgpu::Features::RG11B10UFLOAT_RENDERABLE);
+        let hist_fmt = if rg11 { wgpu::TextureFormat::Rg11b10Ufloat } else { HDR };
+        let (device, queue) = adapter
+            .request_device(&wgpu::DeviceDescriptor { required_features: (if ts { wgpu::Features::TIMESTAMP_QUERY } else { wgpu::Features::empty() }) | (if rg11 { wgpu::Features::RG11B10UFLOAT_RENDERABLE } else { wgpu::Features::empty() }), ..Default::default() })
+            .await
+            .map_err(|e| e.to_string())?;
+        let prof = ts.then(|| {
+            let n = PROF_SLOTS as u64 * 2;
+            (
+                device.create_query_set(&wgpu::QuerySetDescriptor { label: Some("prof"), ty: wgpu::QueryType::Timestamp, count: n as u32 }),
+                device.create_buffer(&wgpu::BufferDescriptor { label: None, size: n * 8, usage: wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC, mapped_at_creation: false }),
+                device.create_buffer(&wgpu::BufferDescriptor { label: None, size: n * 8, usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false }),
+            )
+        });
+        device.on_uncaptured_error(std::sync::Arc::new(|e: wgpu::Error| web_sys::console::error_1(&format!("GPU error: {e}").into())));
+        let caps = surface.get_capabilities(&adapter);
+        let format = caps.formats.iter().copied().find(|f| f.remove_srgb_suffix() == *f).unwrap_or(caps.formats[0]);
+        let mut config = surface.get_default_config(&adapter, w, h).ok_or("surface not supported")?;
+        config.format = format;
+        surface.configure(&device, &config);
+
+        let scene_src = [include_str!("shaders/common.wgsl"), include_str!("shaders/scene.wgsl"), include_str!("shaders/grass.wgsl")].concat();
+        let sm = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("scene"), source: wgpu::ShaderSource::Wgsl(scene_src.into()) });
+        let pm = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("post"), source: wgpu::ShaderSource::Wgsl(include_str!("shaders/post.wgsl").into()) });
+
+        let (vf, v, f, c) = (St::VERTEX | St::FRAGMENT, St::VERTEX, St::FRAGMENT, St::COMPUTE);
+        use wgpu::TextureSampleType as Ts;
+        use wgpu::TextureViewDimension as Td;
+        let mk_bgl = |entries: &[E]| device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: None, entries });
+        let samp_f = || B::Sampler(wgpu::SamplerBindingType::Filtering);
+        let bgl_scene = mk_bgl(&[
+            ent(0, vf, ub()),
+            ent(1, vf, tx(Ts::Uint, Td::D2, false)),
+            ent(2, vf, samp_f()),
+            ent(3, vf, sb(true)),
+            ent(4, vf, txf()),
+            ent(5, vf, tx(Ts::Depth, Td::D2Array, false)),
+            ent(6, vf, B::Sampler(wgpu::SamplerBindingType::Comparison)),
+            ent(7, vf, txf()),
+            ent(8, vf, sb(true)),
+            ent(9, vf, tx(Ts::Float { filterable: true }, Td::D3, false)),
+            ent(10, vf, samp_f()),
+            ent(21, f, txf()),
+            ent(22, f, tx(Ts::Float { filterable: false }, Td::D2, false)),
+            ent(23, f, txf()),
+            ent(24, f, txf()),
+            ent(26, f, txf()),
+        ]);
+        let bgl_sg = mk_bgl(&[ent(0, vf, ub()), ent(1, v, tx(Ts::Uint, Td::D2, false)), ent(11, v, ub())]);
+        let bgl_ginst = mk_bgl(&[ent(3, v, sb(true))]);
+        let bgl_cull0 = mk_bgl(&[
+            ent(0, c, ub()),
+            ent(1, c, tx(Ts::Uint, Td::D2, false)),
+            ent(2, c, samp_f()),
+            ent(4, c, txf()),
+            ent(5, c, tx(Ts::Depth, Td::D2Array, false)),
+            ent(6, c, B::Sampler(wgpu::SamplerBindingType::Comparison)),
+            ent(7, c, txf()),
+            ent(9, c, tx(Ts::Float { filterable: true }, Td::D3, false)),
+            ent(10, c, samp_f()),
+            ent(20, c, tx(Ts::Float { filterable: false }, Td::D2, false)),
+        ]);
+        let bgl_cull1 = mk_bgl(&[ent(13, c, sb(false)), ent(14, c, sb(false))]);
+        let bgl_atmo = mk_bgl(&[ent(0, f, ub())]);
+        let bgl_shc = mk_bgl(&[ent(0, c, ub()), ent(2, c, samp_f()), ent(7, c, txf()), ent(12, c, sb(false))]);
+        let bgl_sv = mk_bgl(&[ent(0, f, ub()), ent(3, f, sb(true))]);
+        let bgl_surf = mk_bgl(&[ent(15, vf, ub()), ent(16, f, txf()), ent(17, f, tx(Ts::Float { filterable: false }, Td::D2, false)), ent(25, f, txf())]);
+        let layouts = Layouts {
+            comp: mk_bgl(&[ent(6, f, txf()), ent(7, f, tx(Ts::Float { filterable: false }, Td::D2, false)), ent(8, f, tx(Ts::Depth, Td::D2, false)), ent(18, f, tx(Ts::Float { filterable: false }, Td::D2, false)), ent(19, f, txf())]),
+            aol: mk_bgl(&[ent(7, f, tx(Ts::Float { filterable: false }, Td::D2, false)), ent(8, f, tx(Ts::Depth, Td::D2, false))]),
+            taa: mk_bgl(&[ent(0, f, ub()), ent(1, f, samp_f()), ent(2, f, tx(Ts::Float { filterable: false }, Td::D2, false)), ent(3, f, txf()), ent(7, f, tx(Ts::Depth, Td::D2, false))]),
+            post: mk_bgl(&[ent(0, f, ub()), ent(1, f, samp_f()), ent(2, f, txf())]),
+            fin: mk_bgl(&[ent(0, f, ub()), ent(1, f, samp_f()), ent(2, f, txf()), ent(3, f, txf()), ent(4, f, txf()), ent(5, f, sb(true)), ent(7, f, tx(Ts::Depth, Td::D2, false))]),
+            exp: mk_bgl(&[ent(0, c, ub()), ent(2, c, tx(Ts::Float { filterable: false }, Td::D2, false)), ent(6, c, sb(false))]),
+        };
+        let lay = |g: &[&wgpu::BindGroupLayout]| {
+            let v: Vec<Option<&wgpu::BindGroupLayout>> = g.iter().map(|x| Some(*x)).collect();
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &v, immediate_size: 0 })
+        };
+
+        let v_mesh = wgpu::VertexBufferLayout {
+            array_stride: std::mem::size_of::<V>() as u64,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x4],
+        };
+        let v_leaf = wgpu::VertexBufferLayout {
+            array_stride: std::mem::size_of::<FV>() as u64,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x3, 3 => Float32x2, 4 => Float32x3],
+        };
+        let rp = |d: Pd| {
+            let vbs = [d.vb];
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(d.vs),
+                layout: Some(d.layout),
+                vertex: wgpu::VertexState { module: d.m, entry_point: Some(d.vs), compilation_options: Default::default(), buffers: if vbs[0].is_some() { &vbs } else { &[] } },
+                primitive: wgpu::PrimitiveState { topology: if d.strip { wgpu::PrimitiveTopology::TriangleStrip } else { wgpu::PrimitiveTopology::TriangleList }, cull_mode: None, ..Default::default() },
+                depth_stencil: d.depth.map(|(write, cmp, bias)| wgpu::DepthStencilState {
+                    format: DEPTH,
+                    depth_write_enabled: Some(write),
+                    depth_compare: Some(cmp),
+                    stencil: Default::default(),
+                    bias: if bias { wgpu::DepthBiasState { constant: 2, slope_scale: 2.0, clamp: 0.0 } } else { Default::default() },
+                }),
+                multisample: wgpu::MultisampleState { count: d.samples, mask: !0, alpha_to_coverage_enabled: d.a2c },
+                fragment: d.fs.map(|fs| wgpu::FragmentState { module: d.m, entry_point: Some(fs), compilation_options: Default::default(), targets: &d.targets }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let cp = |m: &wgpu::ShaderModule, e: &str, layout: &wgpu::PipelineLayout| {
+            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: Some(e), layout: Some(layout), module: m, entry_point: Some(e), compilation_options: Default::default(), cache: None })
+        };
+        let ct = |fmt: wgpu::TextureFormat, blend: Option<wgpu::BlendState>| Some(wgpu::ColorTargetState { format: fmt, blend, write_mask: wgpu::ColorWrites::ALL });
+        let main_t = || vec![ct(HDR, None), ct(HDR, None), ct(HDR, None)];
+        const MSAA: u32 = 1;
+        use wgpu::CompareFunction::{Less, LessEqual};
+        let l_scene = lay(&[&bgl_scene]);
+        let l_surf = lay(&[&bgl_scene, &bgl_surf]);
+        let l_grass = lay(&[&bgl_scene, &bgl_ginst]);
+        let l_comp = lay(&[&bgl_scene, &layouts.comp]);
+        let l_sg = lay(&[&bgl_sg]);
+        let l_sg_grass = lay(&[&bgl_sg, &bgl_ginst]);
+        let l_post = lay(&[&layouts.post]);
+        let l_final = lay(&[&layouts.fin]);
+        let l_atmo = lay(&[&bgl_atmo]);
+        let l_sv = lay(&[&bgl_sv]);
+
+        let msd = Some((true, Less, false));
+        let full = |m, fs, layout, fmt| rp(Pd { m, vs: if std::ptr::eq(m, &pm) { "vs_post" } else { "vs_full" }, fs: Some(fs), layout, vb: None, strip: false, targets: vec![ct(fmt, None)], depth: None, samples: 1, a2c: false });
+        let p_ground = rp(Pd { m: &sm, vs: "vs_ground", fs: Some("fs_ground"), layout: &l_scene, vb: None, strip: false, targets: main_t(), depth: msd, samples: MSAA, a2c: false });
+        let p_surf = rp(Pd { m: &sm, vs: "vs_surf", fs: Some("fs_surf"), layout: &l_surf, vb: None, strip: false, targets: main_t(), depth: msd, samples: MSAA, a2c: false });
+        let p_mesh = rp(Pd { m: &sm, vs: "vs_mesh", fs: Some("fs_mesh"), layout: &l_scene, vb: Some(v_mesh.clone()), strip: false, targets: main_t(), depth: msd, samples: MSAA, a2c: false });
+        let p_leaf = rp(Pd { m: &sm, vs: "vs_leaf", fs: Some("fs_leaf"), layout: &l_scene, vb: Some(v_leaf.clone()), strip: false, targets: main_t(), depth: msd, samples: MSAA, a2c: false });
+        let p_grass = rp(Pd { m: &sm, vs: "vs_grass", fs: Some("fs_grass"), layout: &l_grass, vb: None, strip: true, targets: main_t(), depth: msd, samples: MSAA, a2c: false });
+        let p_sky = rp(Pd { m: &sm, vs: "vs_sky", fs: Some("fs_sky"), layout: &l_scene, vb: None, strip: false, targets: main_t(), depth: Some((false, LessEqual, false)), samples: MSAA, a2c: false });
+        let p_blend = rp(Pd {
+            m: &sm,
+            vs: "vs_mesh",
+            fs: Some("fs_blend"),
+            layout: &l_scene,
+            vb: Some(v_mesh.clone()),
+            strip: false,
+            targets: vec![
+                ct(HDR, Some(wgpu::BlendState::ALPHA_BLENDING)),
+                Some(wgpu::ColorTargetState { format: HDR, blend: None, write_mask: wgpu::ColorWrites::empty() }),
+                Some(wgpu::ColorTargetState { format: HDR, blend: None, write_mask: wgpu::ColorWrites::empty() }),
+            ],
+            depth: Some((false, Less, false)),
+            samples: MSAA,
+            a2c: false,
+        });
+        let sh_d = Some((true, Less, true));
+        let p_sh_mesh = rp(Pd { m: &sm, vs: "vs_shadow_mesh", fs: None, layout: &l_sg, vb: Some(v_mesh.clone()), strip: false, targets: vec![], depth: sh_d, samples: 1, a2c: false });
+        let p_sh_leaf = rp(Pd { m: &sm, vs: "vs_shadow_leaf", fs: Some("fs_shadow_leaf"), layout: &l_sg, vb: Some(v_leaf.clone()), strip: false, targets: vec![], depth: sh_d, samples: 1, a2c: false });
+        let p_sh_grass = rp(Pd { m: &sm, vs: "vs_grass_shadow", fs: None, layout: &l_sg_grass, vb: None, strip: true, targets: vec![], depth: sh_d, samples: 1, a2c: false });
+        let p_lut = full(&sm, "fs_lut", &l_atmo, HDR);
+        let p_sunvis = full(&sm, "fs_sunvis", &l_sv, wgpu::TextureFormat::Rgba8Unorm);
+        let p_comp = full(&sm, "fs_composite", &l_comp, HDR);
+        let p_down_first = full(&pm, "fs_down_first", &l_post, hist_fmt);
+        let p_down = full(&pm, "fs_down", &l_post, hist_fmt);
+        let add = wgpu::BlendState { color: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add }, alpha: wgpu::BlendComponent::REPLACE };
+        let p_up = rp(Pd { m: &pm, vs: "vs_post", fs: Some("fs_up"), layout: &l_post, vb: None, strip: false, targets: vec![ct(hist_fmt, Some(add))], depth: None, samples: 1, a2c: false });
+        let p_god = full(&pm, "fs_god", &l_post, HDR);
+        let p_final = full(&pm, "fs_final", &l_final, format);
+        let l_ao = lay(&[&bgl_scene, &layouts.aol]);
+        let l_taa = lay(&[&layouts.taa]);
+        let p_ao = full(&sm, "fs_ao", &l_ao, wgpu::TextureFormat::R8Unorm);
+        let p_taa = full(&pm, "fs_taa", &l_taa, hist_fmt);
+        let nz_t = || vec![ct(wgpu::TextureFormat::Rgba32Float, None)];
+        let p_nz_surf = rp(Pd { m: &sm, vs: "vs_surf", fs: Some("fs_nz_surf"), layout: &l_surf, vb: None, strip: false, targets: nz_t(), depth: msd, samples: 1, a2c: false });
+        let p_nz_mesh = rp(Pd { m: &sm, vs: "vs_mesh", fs: Some("fs_nz_mesh"), layout: &l_scene, vb: Some(v_mesh.clone()), strip: false, targets: nz_t(), depth: msd, samples: 1, a2c: false });
+        let p_nz_ground = rp(Pd { m: &sm, vs: "vs_ground", fs: Some("fs_nz_ground"), layout: &l_scene, vb: None, strip: false, targets: nz_t(), depth: msd, samples: 1, a2c: false });
+        let p_cull = cp(&sm, "cs_grass", &lay(&[&bgl_cull0, &bgl_cull1]));
+        let p_sh = cp(&sm, "cs_sh", &lay(&[&bgl_shc]));
+        let p_exp = cp(&pm, "cs_exposure", &lay(&[&layouts.exp]));
+
+        let ubuf = device.create_buffer(&wgpu::BufferDescriptor { label: None, size: std::mem::size_of::<Uniforms>() as u64, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+        let pbuf = device.create_buffer(&wgpu::BufferDescriptor { label: None, size: std::mem::size_of::<PostU>() as u64, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+        let cascade_bufs = [0, 1].map(|_| device.create_buffer(&wgpu::BufferDescriptor { label: None, size: 64, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false }));
+        let tb = wgpu::TextureUsages::TEXTURE_BINDING;
+        let ra = wgpu::TextureUsages::RENDER_ATTACHMENT;
+        let turf = tex2d(&device, TW as u32, TH as u32, wgpu::TextureFormat::Rgba8Uint, tb | wgpu::TextureUsages::COPY_DST, 1, 1, 1);
+        let trample = tex2d(&device, TW as u32, TH as u32, wgpu::TextureFormat::Rg32Float, tb | wgpu::TextureUsages::COPY_DST, 1, 1, 1);
+        {
+            let init: Vec<[f32; 2]> = vec![[-1e6, 0.0]; TW * TH];
+            write_rect(&queue, &trample, 0, 0, TW, TH, 8, bytemuck::cast_slice(&init));
+        }
+        let sunvis = tv(&tex2d(&device, 825, 450, wgpu::TextureFormat::Rgba8Unorm, tb | ra, 1, 1, 1));
+        let sky_lut = tv(&tex2d(&device, 128, 72, HDR, tb | ra, 1, 1, 1)); // must match LUT_RES in scene.wgsl
+        let shadow_tex = tex2d(&device, SHADOW_RES, SHADOW_RES, DEPTH, tb | ra, 1, 1, 2);
+        let shadow_layers = [0, 1].map(|l| shadow_tex.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2), base_array_layer: l, array_layer_count: Some(1), ..Default::default() }));
+        let shadow_arr = shadow_tex.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() });
+        let noise = device.create_texture_with_data(
+            &queue,
+            &wgpu::TextureDescriptor {
+                label: Some("cloud noise"),
+                size: wgpu::Extent3d { width: 64, height: 64, depth_or_array_layers: 64 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D3,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                usage: tb | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+                texture_binding_view_dimension: None,
+            },
+            wgpu::util::TextureDataOrder::LayerMajor,
+            &cloud_noise(),
+        );
+        let sh_buf = device.create_buffer(&wgpu::BufferDescriptor { label: None, size: 64, usage: wgpu::BufferUsages::STORAGE, mapped_at_creation: false });
+        let expo = device.create_buffer(&wgpu::BufferDescriptor { label: None, size: 16, usage: wgpu::BufferUsages::STORAGE, mapped_at_creation: false });
+        let gboxes: Vec<[f32; 12]> = BOXES.iter().map(|b| [b.min.x, b.min.y, b.min.z, b.mat as f32, b.max.x, b.max.y, b.max.z, 0.0, b.col[0], b.col[1], b.col[2], 1.0]).collect();
+        let box_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: bytemuck::cast_slice(&gboxes), usage: wgpu::BufferUsages::STORAGE });
+        let grass_buf = device.create_buffer(&wgpu::BufferDescriptor { label: Some("blades"), size: (GRASS_BASE[2] + GRASS_CAP[2]) * 48, usage: wgpu::BufferUsages::STORAGE, mapped_at_creation: false });
+        let args = device.create_buffer(&wgpu::BufferDescriptor { label: Some("grass args"), size: 48, usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor { mag_filter: wgpu::FilterMode::Linear, min_filter: wgpu::FilterMode::Linear, ..Default::default() });
+        let samp_rep = device.create_sampler(&wgpu::SamplerDescriptor {
+            address_mode_u: wgpu::AddressMode::Repeat,
+            address_mode_v: wgpu::AddressMode::Repeat,
+            address_mode_w: wgpu::AddressMode::Repeat,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        let shadow_samp = device.create_sampler(&wgpu::SamplerDescriptor { mag_filter: wgpu::FilterMode::Linear, min_filter: wgpu::FilterMode::Linear, compare: Some(wgpu::CompareFunction::LessEqual), ..Default::default() });
+        let turf_v = tv(&turf);
+        let noise_v = tv(&noise);
+        let mk_bg = |layout: &wgpu::BindGroupLayout, entries: &[wgpu::BindGroupEntry]| device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout, entries });
+        use wgpu::BindingResource as R;
+        let surfs: Vec<_> = SURFS
+            .iter()
+            .enumerate()
+            .map(|(si, d)| {
+                let (nu, nv) = ((d.w * d.density) as u32, (d.h * d.density) as u32);
+                let g = tex2d(&device, nu, nv, wgpu::TextureFormat::Rgba8Unorm, tb | wgpu::TextureUsages::COPY_DST, 1, 1, 1);
+                let a = tex2d(&device, nu, nv, wgpu::TextureFormat::Rgba32Float, tb | wgpu::TextureUsages::COPY_DST, 1, 1, 1);
+                let wt = tex2d(&device, (nu as usize).div_ceil(WCELL) as u32, (nv as usize).div_ceil(WCELL) as u32, wgpu::TextureFormat::Rgba8Unorm, tb | wgpu::TextureUsages::COPY_DST, 1, 1, 1);
+                let o = |v: Vec3, w: f32| [v.x, v.y, v.z, w];
+                let params: [[f32; 4]; 5] = [o(d.o, si as f32), o(d.u * d.w, 0.0), o(d.v * d.h, 0.0), o(d.n, d.mat as f32), [d.w, d.h, nu as f32, nv as f32]];
+                let pb = device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: bytemuck::cast_slice(&params), usage: wgpu::BufferUsages::UNIFORM });
+                let bg = mk_bg(&bgl_surf, &[bge(15, pb.as_entire_binding()), bge(16, R::TextureView(&tv(&g))), bge(17, R::TextureView(&tv(&a))), bge(25, R::TextureView(&tv(&wt)))]);
+                (g, a, wt, bg)
+            })
+            .collect();
+        let snow_tex = tex2d(&device, TW as u32, TH as u32, wgpu::TextureFormat::R8Unorm, tb | wgpu::TextureUsages::COPY_DST, 1, 1, 1);
+        let leaf_tex = tex2d(&device, TW as u32, TH as u32, wgpu::TextureFormat::R8Unorm, tb | wgpu::TextureUsages::COPY_DST, 1, 1, 1);
+        let (car_g, car_a, car_w) = (tv(&surfs[SI_CAR].0), tv(&surfs[SI_CAR].1), tv(&surfs[SI_CAR].2));
+        let (snow_v, leaf_v) = (tv(&snow_tex), tv(&leaf_tex));
+        let nz_ubuf = device.create_buffer(&wgpu::BufferDescriptor { label: None, size: std::mem::size_of::<Uniforms>() as u64, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+        let mk_scene = |ub: &wgpu::Buffer| mk_bg(
+            &bgl_scene,
+            &[
+                bge(0, ub.as_entire_binding()),
+                bge(1, R::TextureView(&turf_v)),
+                bge(2, R::Sampler(&sampler)),
+                bge(3, box_buf.as_entire_binding()),
+                bge(4, R::TextureView(&sunvis)),
+                bge(5, R::TextureView(&shadow_arr)),
+                bge(6, R::Sampler(&shadow_samp)),
+                bge(7, R::TextureView(&sky_lut)),
+                bge(8, sh_buf.as_entire_binding()),
+                bge(9, R::TextureView(&noise_v)),
+                bge(10, R::Sampler(&samp_rep)),
+                bge(21, R::TextureView(&car_g)),
+                bge(22, R::TextureView(&car_a)),
+                bge(23, R::TextureView(&snow_v)),
+                bge(24, R::TextureView(&leaf_v)),
+                bge(26, R::TextureView(&car_w)),
+            ],
+        );
+        let (g_scene, g_nz) = (mk_scene(&ubuf), mk_scene(&nz_ubuf));
+        let nz_color = tex2d(&device, NZ_W, 1, wgpu::TextureFormat::Rgba32Float, ra | wgpu::TextureUsages::COPY_SRC, 1, 1, 1);
+        let nz_depth = tv(&tex2d(&device, NZ_W, 1, DEPTH, ra, 1, 1, 1));
+        let nz_read = device.create_buffer(&wgpu::BufferDescriptor { label: Some("nozzle"), size: NZ_W as u64 * 16, usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false });
+        let g_atmo = mk_bg(&bgl_atmo, &[bge(0, ubuf.as_entire_binding())]);
+        let g_shc = mk_bg(&bgl_shc, &[bge(0, ubuf.as_entire_binding()), bge(2, R::Sampler(&sampler)), bge(7, R::TextureView(&sky_lut)), bge(12, sh_buf.as_entire_binding())]);
+        let g_sv = mk_bg(&bgl_sv, &[bge(0, ubuf.as_entire_binding()), bge(3, box_buf.as_entire_binding())]);
+        let g_cull0 = mk_bg(
+            &bgl_cull0,
+            &[
+                bge(0, ubuf.as_entire_binding()),
+                bge(1, R::TextureView(&turf_v)),
+                bge(2, R::Sampler(&sampler)),
+                bge(4, R::TextureView(&sunvis)),
+                bge(5, R::TextureView(&shadow_arr)),
+                bge(6, R::Sampler(&shadow_samp)),
+                bge(7, R::TextureView(&sky_lut)),
+                bge(9, R::TextureView(&noise_v)),
+                bge(10, R::Sampler(&samp_rep)),
+                bge(20, R::TextureView(&tv(&trample))),
+            ],
+        );
+        let g_cull1 = mk_bg(&bgl_cull1, &[bge(13, grass_buf.as_entire_binding()), bge(14, args.as_entire_binding())]);
+        let g_sg = [0, 1].map(|i| mk_bg(&bgl_sg, &[bge(0, ubuf.as_entire_binding()), bge(1, R::TextureView(&turf_v)), bge(11, cascade_bufs[i].as_entire_binding())]));
+        let g_grass = [0, 1, 2].map(|l| mk_bg(&bgl_ginst, &[bge(3, R::Buffer(wgpu::BufferBinding { buffer: &grass_buf, offset: GRASS_BASE[l] * 48, size: std::num::NonZeroU64::new(GRASS_CAP[l] * 48) }))]));
+        let (geo, split, leaves, chunks) = build();
+        let (geo, static_chunks) = tile_static(geo, split);
+        let static_vb = device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("static"), contents: bytemuck::cast_slice(&geo), usage: wgpu::BufferUsages::VERTEX });
+        let leaf_vb = device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("leaves"), contents: bytemuck::cast_slice(&leaves), usage: wgpu::BufferUsages::VERTEX });
+        let dyn_vb = device.create_buffer(&wgpu::BufferDescriptor { label: None, size: 1 << 20, usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+
+        let props_vb = device.create_buffer(&wgpu::BufferDescriptor { label: Some("props"), size: 1 << 20, usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+        let quality = 1;
+        let t = Self::targets(&device, &config, quality, &layouts, &pbuf, &expo, &sampler, hist_fmt);
+        Ok(Gpu {
+            _instance: instance,
+            surface,
+            device,
+            queue,
+            config,
+            quality,
+            skip: 0,
+            frame: 0,
+            prof,
+            prof_busy: Default::default(),
+            prof_ms: Default::default(),
+            prof_on: false,
+            ubuf,
+            pbuf,
+            cascade_bufs,
+            turf,
+            trample,
+            c1_mat: [[0.0; 4]; 4],
+            reset: 2,
+            sunvis,
+            sky_lut,
+            shadow_layers,
+            args,
+            expo,
+            surfs,
+            snow_tex,
+            leaf_tex,
+            nz_ubuf,
+            g_nz,
+            nz_color,
+            nz_depth,
+            nz_read,
+            nz_busy: Default::default(),
+            nz_out: Default::default(),
+            p_nz_surf,
+            p_nz_mesh,
+            p_nz_ground,
+            static_lot: split as u32,
+            static_chunks,
+            hist_fmt,
+            static_vb,
+            chunks,
+            leaf_vb,
+            dyn_vb,
+            props_vb,
+            props_n: 0,
+            sampler,
+            g_scene,
+            g_atmo,
+            g_shc,
+            g_sv,
+            g_cull0,
+            g_cull1,
+            g_sg,
+            g_grass,
+            layouts,
+            p_cull,
+            p_sh,
+            p_exp,
+            p_lut,
+            p_sunvis,
+            p_sh_mesh,
+            p_sh_leaf,
+            p_sh_grass,
+            p_ground,
+            p_surf,
+            p_mesh,
+            p_leaf,
+            p_grass,
+            p_sky,
+            p_blend,
+            p_comp,
+            p_down_first,
+            p_down,
+            p_up,
+            p_god,
+            p_final,
+            p_ao,
+            p_taa,
+            t,
+            photo: Default::default(),
+        })
+    }
+
+    pub fn internal_size(&self) -> (u32, u32) {
+        (self.t.iw, self.t.ih)
+    }
+    pub fn frame_index(&self) -> u64 {
+        self.frame
+    }
+    /// Internal render size: TAAU reconstructs the output (screen) resolution from this.
+    #[allow(clippy::too_many_arguments)]
+    fn targets(device: &wgpu::Device, config: &wgpu::SurfaceConfiguration, quality: u32, l: &Layouts, pbuf: &wgpu::Buffer, expo: &wgpu::Buffer, sampler: &wgpu::Sampler, hf: wgpu::TextureFormat) -> Targets {
+        let (ow, oh) = (config.width.max(64), config.height.max(64));
+        let q = quality.min(3) as usize;
+        // render scale per tier (TAAU reconstructs the output); Ultra renders at full output resolution
+        let s = [0.5f32, 0.6, 0.8, 1.0][q].min(([0.55e6f32, 0.8e6, 1.45e6, 8.3e6][q] / (ow * oh) as f32).sqrt()).max(0.34);
+        let (iw, ih) = (((ow as f32 * s) as u32).max(64), ((oh as f32 * s) as u32).max(64));
+        let tb = wgpu::TextureUsages::TEXTURE_BINDING;
+        let ra = wgpu::TextureUsages::RENDER_ATTACHMENT;
+        let color = tv(&tex2d(device, iw, ih, HDR, ra | tb, 1, 1, 1));
+        let gbuf = tv(&tex2d(device, iw, ih, HDR, ra | tb, 1, 1, 1));
+        let amb = tv(&tex2d(device, iw, ih, HDR, ra | tb, 1, 1, 1));
+        let depth = tv(&tex2d(device, iw, ih, DEPTH, ra | tb, 1, 1, 1));
+        let ao = tv(&tex2d(device, iw / 2, ih / 2, wgpu::TextureFormat::R8Unorm, ra | tb, 1, 1, 1));
+        let hdr2 = tv(&tex2d(device, iw, ih, HDR, ra | tb, 1, 1, 1));
+        let hist = [0, 1].map(|_| tv(&tex2d(device, ow, oh, hf, ra | tb, 1, 1, 1)));
+        let bloom_tex = tex2d(device, ow / 2, oh / 2, hf, ra | tb, BLOOM_MIPS, 1, 1);
+        let bloom: Vec<_> = (0..BLOOM_MIPS).map(|m| bloom_tex.create_view(&wgpu::TextureViewDescriptor { base_mip_level: m, mip_level_count: Some(1), ..Default::default() })).collect();
+        let god = tv(&tex2d(device, iw / 2, ih / 2, HDR, ra | tb, 1, 1, 1));
+        use wgpu::BindingResource as R;
+        let mk = |layout: &wgpu::BindGroupLayout, entries: &[wgpu::BindGroupEntry]| device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout, entries });
+        let g_comp = mk(&l.comp, &[bge(6, R::TextureView(&color)), bge(7, R::TextureView(&gbuf)), bge(8, R::TextureView(&depth)), bge(18, R::TextureView(&amb)), bge(19, R::TextureView(&ao))]);
+        let g_ao = mk(&l.aol, &[bge(7, R::TextureView(&gbuf)), bge(8, R::TextureView(&depth))]);
+        // history ping-pong: frame parity p writes hist[p] and reads hist[1 - p]
+        let g_taa = [0usize, 1].map(|p| mk(&l.taa, &[bge(0, pbuf.as_entire_binding()), bge(1, R::Sampler(sampler)), bge(2, R::TextureView(&hdr2)), bge(3, R::TextureView(&hist[1 - p])), bge(7, R::TextureView(&depth))]));
+        let post = |src: &wgpu::TextureView| mk(&l.post, &[bge(0, pbuf.as_entire_binding()), bge(1, R::Sampler(sampler)), bge(2, R::TextureView(src))]);
+        let g_down0 = [post(&hist[0]), post(&hist[1])];
+        let g_down = (0..BLOOM_MIPS as usize).map(|m| post(if m == 0 { &hist[0] } else { &bloom[m - 1] })).collect();
+        let g_up = (0..BLOOM_MIPS as usize - 1).map(|m| post(&bloom[m + 1])).collect();
+        let g_god = post(&hdr2);
+        let g_exp = mk(&l.exp, &[bge(0, pbuf.as_entire_binding()), bge(2, R::TextureView(&bloom[BLOOM_MIPS as usize - 1])), bge(6, expo.as_entire_binding())]);
+        let g_final = [0usize, 1].map(|p| {
+            mk(&l.fin, &[bge(0, pbuf.as_entire_binding()), bge(1, R::Sampler(sampler)), bge(2, R::TextureView(&hist[p])), bge(3, R::TextureView(&bloom[0])), bge(4, R::TextureView(&god)), bge(5, expo.as_entire_binding()), bge(7, R::TextureView(&depth))])
+        });
+        Targets { iw, ih, color, gbuf, amb, depth, ao, hdr2, hist, bloom, god, g_comp, g_ao, g_taa, g_down0, g_down, g_up, g_exp, g_god, g_final }
+    }
+    fn rebuild_targets(&mut self) {
+        self.t = Self::targets(&self.device, &self.config, self.quality, &self.layouts, &self.pbuf, &self.expo, &self.sampler, self.hist_fmt);
+        self.reset = 2;
+    }
+
+    pub fn resize(&mut self, w: u32, h: u32) {
+        let (w, h) = (w.max(1), h.max(1));
+        if (w, h) != (self.config.width, self.config.height) {
+            self.config.width = w;
+            self.config.height = h;
+            self.surface.configure(&self.device, &self.config);
+            self.rebuild_targets();
+        }
+    }
+    pub fn set_quality(&mut self, q: u32) {
+        if q.min(3) != self.quality {
+            self.quality = q.min(3);
+            self.rebuild_targets();
+        }
+    }
+
+    /// Only dirty rectangles go to the GPU.
+    pub fn upload(&self, world: &mut World) {
+        if let Some([x0, z0, x1, z1]) = world.turf.dirty.take() {
+            let mut d = Vec::with_capacity((x1 - x0) * (z1 - z0) * 4);
+            for z in z0..z1 {
+                for x in x0..x1 {
+                    d.extend_from_slice(&world.turf.rgba(z * TW + x));
+                }
+            }
+            write_rect(&self.queue, &self.turf, x0, z0, x1 - x0, z1 - z0, 4, &d);
+        }
+        if let Some([x0, z0, x1, z1]) = world.trample_dirty.take() {
+            let mut d: Vec<[f32; 2]> = Vec::with_capacity((x1 - x0) * (z1 - z0));
+            for z in z0..z1 {
+                d.extend_from_slice(&world.trample[z * TW + x0..z * TW + x1]);
+            }
+            write_rect(&self.queue, &self.trample, x0, z0, x1 - x0, z1 - z0, 8, bytemuck::cast_slice(&d));
+        }
+        let grid = |t: &wgpu::Texture, src: &[f32], rect: Option<[usize; 4]>, scale: f32| {
+            let Some([x0, z0, x1, z1]) = rect else { return };
+            let mut d = Vec::with_capacity((x1 - x0) * (z1 - z0));
+            for z in z0..z1 {
+                d.extend(src[z * TW + x0..z * TW + x1].iter().map(|v| (v * scale).clamp(0.0, 255.0) as u8));
+            }
+            write_rect(&self.queue, t, x0, z0, x1 - x0, z1 - z0, 1, &d);
+        };
+        grid(&self.snow_tex, &world.env.snow, world.env.snow_dirty.take(), 255.0 / 64.0);
+        grid(&self.leaf_tex, &world.env.leaves, world.env.leaves_dirty.take(), 255.0 / 1.5);
+        for (s, (g, a, wt, _)) in world.surfaces.iter_mut().zip(&self.surfs) {
+            if s.water.dirty {
+                s.water.dirty = false;
+                // r film (mm / 1, sqrt-encoded so thin films keep precision), g suspended dirt, b pore saturation
+                let w = &s.water;
+                let d: Vec<u8> = (0..w.depth.len()).flat_map(|i| [((w.depth[i]).min(1.0).sqrt() * 255.0) as u8, ((w.sed[i] / w.depth[i].max(0.05)).min(1.0) * 255.0) as u8, (w.damp[i].min(1.0) * 255.0) as u8, 0]).collect();
+                write_rect(&self.queue, wt, 0, 0, s.water.w, s.water.h, 4, &d);
+            }
+            let Some([u0, v0, u1, v1]) = s.dirty.take() else { continue };
+            let (mut dg, mut da) = (vec![], vec![]);
+            for v in v0..v1 {
+                for u in u0..u1 {
+                    let i = v * s.nu + u;
+                    dg.extend(s.g[i].map(|x| (x * 255.0) as u8));
+                    da.extend_from_slice(bytemuck::cast_slice(&[s.dmg[i], s.wet_t[i], s.chem_t[i], s.chem_k[i] as f32]));
+                }
+            }
+            write_rect(&self.queue, g, u0, v0, u1 - u0, v1 - v0, 4, &dg);
+            write_rect(&self.queue, a, u0, v0, u1 - u0, v1 - v0, 16, &da);
+        }
+    }
+
+    fn tw(&self, slot: usize) -> Option<wgpu::RenderPassTimestampWrites<'_>> {
+        let (qs, _, _) = self.prof.as_ref().filter(|_| self.prof_on)?;
+        Some(wgpu::RenderPassTimestampWrites { query_set: qs, beginning_of_pass_write_index: Some(slot as u32 * 2), end_of_pass_write_index: Some(slot as u32 * 2 + 1) })
+    }
+    fn cw(&self, slot: usize) -> Option<wgpu::ComputePassTimestampWrites<'_>> {
+        let (qs, _, _) = self.prof.as_ref().filter(|_| self.prof_on)?;
+        Some(wgpu::ComputePassTimestampWrites { query_set: qs, beginning_of_pass_write_index: Some(slot as u32 * 2), end_of_pass_write_index: Some(slot as u32 * 2 + 1) })
+    }
+    fn pass_t<'a>(enc: &'a mut wgpu::CommandEncoder, view: &'a wgpu::TextureView, clear: Option<wgpu::Color>, timestamp_writes: Option<wgpu::RenderPassTimestampWrites<'a>>) -> wgpu::RenderPass<'a> {
+        enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+            timestamp_writes,
+            label: None,
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations { load: clear.map_or(wgpu::LoadOp::Load, wgpu::LoadOp::Clear), store: wgpu::StoreOp::Store },
+            })],
+            ..Default::default()
+        })
+    }
+    fn full(enc: &mut wgpu::CommandEncoder, view: &wgpu::TextureView, p: &wgpu::RenderPipeline, groups: &[&wgpu::BindGroup]) {
+        Self::full_t(enc, view, p, groups, None);
+    }
+    fn full_t(enc: &mut wgpu::CommandEncoder, view: &wgpu::TextureView, p: &wgpu::RenderPipeline, groups: &[&wgpu::BindGroup], ts: Option<wgpu::RenderPassTimestampWrites<'_>>) {
+        let mut rp = Self::pass_t(enc, view, Some(wgpu::Color::BLACK), ts);
+        rp.set_pipeline(p);
+        for (i, g) in groups.iter().enumerate() {
+            rp.set_bind_group(i as u32, *g, &[]);
+        }
+        rp.draw(0..3, 0..1);
+    }
+
+    pub fn draw(&mut self, u: &Uniforms, post: &PostU, cascades: [[[f32; 4]; 4]; 2], opaque: &[V], blend: &[V], photo: bool, nozzle: Option<(glam::Mat4, Vec3)>, props: Option<&[V]>) {
+        self.frame += 1;
+        let parity = (self.frame & 1) as usize;
+        // far cascade refreshes every 4th frame (staggered); the shaders must see the matrix it was rendered with
+        let render_c1 = self.frame % 4 == 1 || self.c1_mat == [[0.0; 4]; 4];
+        if render_c1 {
+            self.c1_mat = cascades[1];
+        }
+        let mut u = *u;
+        u.light_vp1 = self.c1_mat;
+        let mut post = *post;
+        if self.reset > 0 {
+            post.taa[3] = 1.0;
+            self.reset -= 1;
+        }
+        self.queue.write_buffer(&self.ubuf, 0, bytemuck::bytes_of(&u));
+        self.queue.write_buffer(&self.pbuf, 0, bytemuck::bytes_of(&post));
+        self.queue.write_buffer(&self.cascade_bufs[0], 0, bytemuck::cast_slice(&cascades[0]));
+        if render_c1 {
+            self.queue.write_buffer(&self.cascade_bufs[1], 0, bytemuck::cast_slice(&cascades[1]));
+        }
+        self.queue.write_buffer(&self.args, 0, bytemuck::cast_slice(&[GRASS_VERTS[0], 0, 0, 0, GRASS_VERTS[1], 0, 0, 0, GRASS_VERTS[2], 0, 0, 0u32]));
+        if let Some(pv) = props {
+            let bytes: &[u8] = bytemuck::cast_slice(pv);
+            if bytes.len() as u64 > self.props_vb.size() {
+                self.props_vb = self.device.create_buffer(&wgpu::BufferDescriptor { label: Some("props"), size: (bytes.len() as u64 * 2).next_power_of_two(), usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+            }
+            self.queue.write_buffer(&self.props_vb, 0, bytes);
+            self.props_n = pv.len() as u32;
+        }
+        let all: Vec<V> = opaque.iter().chain(blend).copied().collect();
+        let bytes: &[u8] = bytemuck::cast_slice(&all);
+        if bytes.len() as u64 > self.dyn_vb.size() {
+            self.dyn_vb = self.device.create_buffer(&wgpu::BufferDescriptor { label: None, size: (bytes.len() as u64 * 2).next_power_of_two(), usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+        }
+        self.queue.write_buffer(&self.dyn_vb, 0, bytes);
+        let (no, nb) = (opaque.len() as u32, blend.len() as u32);
+        let mut enc = self.device.create_command_encoder(&Default::default());
+
+        let sk = self.skip;
+        self.prof_on = self.prof.is_some() && self.frame % 32 == 1 && !self.prof_busy.get(); // the frame where LUT, SH and the far cascade also run
+        // 1. grass culling, LOD selection and per-blade bake
+        if sk & 256 == 0 {
+            let mut c = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: None, timestamp_writes: self.cw(0) });
+            c.set_pipeline(&self.p_cull);
+            c.set_bind_group(0, &self.g_cull0, &[]);
+            c.set_bind_group(1, &self.g_cull1, &[]);
+            c.dispatch_workgroups((CULL_W * CULL_W).div_ceil(64), 1, 1);
+        }
+        // 2. sky-view LUT + 3. SH ambient: the sun moves slowly, refresh every 4th frame
+        if self.frame % 8 == 1 || self.frame < 4 {
+            Self::full_t(&mut enc, &self.sky_lut, &self.p_lut, &[&self.g_atmo], self.tw(1));
+            let mut c = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: None, timestamp_writes: self.cw(2) });
+            c.set_pipeline(&self.p_sh);
+            c.set_bind_group(0, &self.g_shc, &[]);
+            c.dispatch_workgroups(1, 1, 1);
+        }
+        // 4. far-field sun visibility + box AO
+        {
+            // refreshed in 16 bands, one per frame: no periodic spike
+            let band = (self.frame % 16) as u32;
+            let h = 450u32.div_ceil(16);
+            let mut p = Self::pass_t(&mut enc, &self.sunvis, if self.frame == 1 { Some(wgpu::Color::WHITE) } else { None }, self.tw(3));
+            p.set_pipeline(&self.p_sunvis);
+            p.set_bind_group(0, &self.g_sv, &[]);
+            if self.frame > 1 {
+                p.set_scissor_rect(0, band * h, 825, h.min(450 - band * h));
+            }
+            p.draw(0..3, 0..1);
+        }
+        // 5. shadow cascades (near: every frame with grass; far: every other frame)
+        for ci in 0..2 {
+            if (ci == 1 && !render_c1) || sk & 2 != 0 {
+                continue;
+            }
+            let mut p = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("shadow"),
+                timestamp_writes: self.tw(4 + ci),
+                color_attachments: &[],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &self.shadow_layers[ci],
+                    depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Store }),
+                    stencil_ops: None,
+                }),
+                ..Default::default()
+            });
+            p.set_bind_group(0, &self.g_sg[ci], &[]);
+            p.set_pipeline(&self.p_sh_mesh);
+            p.set_vertex_buffer(0, self.static_vb.slice(..));
+            let cm = glam::Mat4::from_cols_array_2d(if ci == 0 { &cascades[0] } else { &self.c1_mat });
+            let lot = &self.static_chunks[..self.static_chunks.partition_point(|c| c.start < self.static_lot)]; // lot tiles sort first
+            for (s0, n) in visible_ranges(lot, cm, Some(if ci == 0 { u.misc[0] } else { u.misc[1] })) {
+                p.draw(s0..s0 + n, 0..1); // only tiles inside this cascade; horizon scenery is outside both
+            }
+            if no > 0 {
+                p.set_vertex_buffer(0, self.dyn_vb.slice(..));
+                p.draw(0..no, 0..1);
+            }
+            if self.props_n > 0 && ci == 0 {
+                p.set_vertex_buffer(0, self.props_vb.slice(..));
+                p.draw(0..self.props_n, 0..1);
+            }
+            p.set_pipeline(&self.p_sh_leaf);
+            p.set_vertex_buffer(0, self.leaf_vb.slice(..));
+            let cm = glam::Mat4::from_cols_array_2d(if ci == 0 { &cascades[0] } else { &self.c1_mat });
+            for (s0, n) in visible_ranges(&self.chunks, cm, Some(if ci == 0 { u.misc[0] } else { u.misc[1] })) {
+                p.draw(s0..s0 + n, 0..1);
+            }
+            // grass does not cast into the shadow map: blade-on-blade shadow is sub-texel; root-to-tip AO carries it
+        }
+        // 6. main pass (jittered): HDR colour + G-buffer + indirect light
+        {
+            let t = &self.t;
+            let att = |v| Some(wgpu::RenderPassColorAttachment { view: v, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store } });
+            let mut p = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("main"),
+                timestamp_writes: self.tw(6),
+                color_attachments: &[att(&t.color), att(&t.gbuf), att(&t.amb)],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment { view: &t.depth, depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Store }), stencil_ops: None }),
+                ..Default::default()
+            });
+            p.set_bind_group(0, &self.g_scene, &[]);
+            p.set_pipeline(&self.p_mesh);
+            if sk & 8 == 0 {
+                p.set_vertex_buffer(0, self.static_vb.slice(..));
+                for (s0, n) in visible_ranges(&self.static_chunks, glam::Mat4::from_cols_array_2d(&u.vp), None) {
+                    p.draw(s0..s0 + n, 0..1);
+                }
+            }
+            if no > 0 {
+                p.set_vertex_buffer(0, self.dyn_vb.slice(..));
+                p.draw(0..no, 0..1);
+            }
+            if self.props_n > 0 {
+                p.set_vertex_buffer(0, self.props_vb.slice(..));
+                p.draw(0..self.props_n, 0..1);
+            }
+            p.set_pipeline(&self.p_surf);
+            for (_, _, _, bg) in self.surfs.iter().enumerate().filter(|(si, _)| *si != SI_CAR).map(|(_, x)| x) {
+                p.set_bind_group(1, bg, &[]);
+                p.draw(0..6, 0..1);
+            }
+            if sk & 4 == 0 {
+                p.set_pipeline(&self.p_leaf);
+                p.set_vertex_buffer(0, self.leaf_vb.slice(..));
+                for (s0, n) in visible_ranges(&self.chunks, glam::Mat4::from_cols_array_2d(&u.vp), None) {
+                    p.draw(s0..s0 + n, 0..1);
+                }
+            }
+            if sk & 1 == 0 {
+                p.set_pipeline(&self.p_grass);
+                for l in 0..3 {
+                    p.set_bind_group(1, &self.g_grass[l], &[]);
+                    p.draw_indirect(&self.args, l as u64 * 16);
+                }
+            }
+            p.set_pipeline(&self.p_ground);
+            p.draw(0..6, 0..1);
+            if sk & 512 == 0 {
+                p.set_pipeline(&self.p_sky);
+                p.draw(0..3, 0..1);
+            }
+            if nb > 0 {
+                p.set_pipeline(&self.p_blend);
+                p.set_vertex_buffer(0, self.dyn_vb.slice(..));
+                p.draw(no..no + nb, 0..1);
+            }
+        }
+        // 6b. nozzle view: one row across the spray fan; the sim stamps what it sees (a frame or two late)
+        let nz_go = nozzle.filter(|_| !self.nz_busy.get());
+        if let Some((m, eye)) = nz_go {
+            let mut nu = u;
+            nu.vp = m.to_cols_array_2d();
+            nu.cam = [eye.x, eye.y, eye.z, u.cam[3]];
+            self.queue.write_buffer(&self.nz_ubuf, 0, bytemuck::bytes_of(&nu));
+            let mut p = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("nozzle"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &tv(&self.nz_color),
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color { r: -3.0, g: 0.0, b: 0.0, a: 99.0 }), store: wgpu::StoreOp::Store },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment { view: &self.nz_depth, depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Store }), stencil_ops: None }),
+                ..Default::default()
+            });
+            p.set_bind_group(0, &self.g_nz, &[]);
+            p.set_pipeline(&self.p_nz_mesh);
+            p.set_vertex_buffer(0, self.static_vb.slice(..));
+            p.draw(0..self.static_lot, 0..1);
+            p.set_pipeline(&self.p_nz_surf);
+            for (_, _, _, bg) in self.surfs.iter().enumerate().filter(|(si, _)| *si != SI_CAR).map(|(_, x)| x) {
+                p.set_bind_group(1, bg, &[]);
+                p.draw(0..6, 0..1);
+            }
+            p.set_pipeline(&self.p_nz_ground);
+            p.draw(0..6, 0..1);
+            drop(p);
+            enc.copy_texture_to_buffer(
+                self.nz_color.as_image_copy(),
+                wgpu::TexelCopyBufferInfo { buffer: &self.nz_read, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(NZ_W * 16), rows_per_image: None } },
+                wgpu::Extent3d { width: NZ_W, height: 1, depth_or_array_layers: 1 },
+            );
+        }
+        // 7. ambient occlusion (half res), 8. reflections composite, 9. TAAU to output resolution
+        if sk & 16 == 0 {
+            Self::full_t(&mut enc, &self.t.ao, &self.p_ao, &[&self.g_scene, &self.t.g_ao], self.tw(7));
+        }
+        if sk & 32 == 0 {
+            Self::full_t(&mut enc, &self.t.hdr2, &self.p_comp, &[&self.g_scene, &self.t.g_comp], self.tw(8));
+        }
+        if sk & 128 == 0 {
+            Self::full_t(&mut enc, &self.t.hist[parity], &self.p_taa, &[&self.t.g_taa[parity]], self.tw(9));
+        }
+        // 10. bloom down chain, 11. eye adaptation, 12. bloom up chain, 13. light shafts
+        for m in 0..BLOOM_MIPS as usize {
+            if sk & 64 != 0 {
+                break;
+            }
+            let g = if m == 0 { &self.t.g_down0[parity] } else { &self.t.g_down[m] };
+            Self::full_t(&mut enc, &self.t.bloom[m], if m == 0 { &self.p_down_first } else { &self.p_down }, &[g], if m == 0 { self.tw(10) } else { None });
+        }
+        {
+            let mut c = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: None, timestamp_writes: self.cw(11) });
+            c.set_pipeline(&self.p_exp);
+            c.set_bind_group(0, &self.t.g_exp, &[]);
+            c.dispatch_workgroups(1, 1, 1);
+        }
+        for m in (0..BLOOM_MIPS as usize - 1).rev() {
+            if sk & 64 != 0 {
+                break;
+            }
+            let mut p = Self::pass_t(&mut enc, &self.t.bloom[m], None, if m == 0 { self.tw(12) } else { None });
+            p.set_pipeline(&self.p_up);
+            p.set_bind_group(0, &self.t.g_up[m], &[]);
+            p.draw(0..3, 0..1);
+        }
+        Self::full_t(&mut enc, &self.t.god, &self.p_god, &[&self.t.g_god], self.tw(13));
+        // 12. final grade to the screen (and the photo target)
+        let frame = match self.surface.get_current_texture() {
+            wgpu::CurrentSurfaceTexture::Success(t) | wgpu::CurrentSurfaceTexture::Suboptimal(t) => Some(t),
+            _ => {
+                self.surface.configure(&self.device, &self.config);
+                None
+            }
+        };
+        if let Some(f) = &frame {
+            Self::full_t(&mut enc, &f.texture.create_view(&Default::default()), &self.p_final, &[&self.t.g_final[parity]], self.tw(14));
+        }
+        let readback = photo.then(|| {
+            let (w, h) = (self.config.width, self.config.height);
+            let t = tex2d(&self.device, w, h, self.config.format, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC, 1, 1, 1);
+            Self::full(&mut enc, &tv(&t), &self.p_final, &[&self.t.g_final[parity]]);
+            let row = (w * 4).div_ceil(256) * 256;
+            let buf = self.device.create_buffer(&wgpu::BufferDescriptor { label: None, size: (row * h) as u64, usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false });
+            enc.copy_texture_to_buffer(
+                t.as_image_copy(),
+                wgpu::TexelCopyBufferInfo { buffer: &buf, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: None } },
+                wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+            );
+            (buf, row, w, h)
+        });
+        let prof_read = if self.prof_on {
+            let (qs, rb, mb) = self.prof.as_ref().unwrap();
+            enc.resolve_query_set(qs, 0..PROF_SLOTS as u32 * 2, rb, 0);
+            enc.copy_buffer_to_buffer(rb, 0, mb, 0, PROF_SLOTS as u64 * 16);
+            true
+        } else {
+            false
+        };
+        self.queue.submit(Some(enc.finish()));
+        if prof_read {
+            let (_, _, mb) = self.prof.as_ref().unwrap();
+            let (m2, out, busy) = (mb.clone(), self.prof_ms.clone(), self.prof_busy.clone());
+            busy.set(true);
+            mb.slice(..).map_async(wgpu::MapMode::Read, move |r| {
+                if r.is_ok() {
+                    if let Ok(d) = m2.slice(..).get_mapped_range() {
+                        let t: &[u64] = bytemuck::cast_slice(&d);
+                        *out.borrow_mut() = (0..PROF_SLOTS).map(|i| if t[2 * i + 1] > t[2 * i] { (t[2 * i + 1] - t[2 * i]) as f64 / 1e6 } else { 0.0 }).collect();
+                    }
+                    m2.unmap();
+                }
+                busy.set(false);
+            });
+        }
+        if nz_go.is_some() {
+            let (b2, out, busy) = (self.nz_read.clone(), self.nz_out.clone(), self.nz_busy.clone());
+            busy.set(true);
+            self.nz_read.slice(..).map_async(wgpu::MapMode::Read, move |r| {
+                if r.is_ok() {
+                    if let Ok(d) = b2.slice(..).get_mapped_range() {
+                        *out.borrow_mut() = Some(bytemuck::cast_slice::<u8, [f32; 4]>(&d).to_vec());
+                    }
+                    b2.unmap();
+                }
+                busy.set(false);
+            });
+        }
+        if let Some(f) = frame {
+            self.queue.present(f);
+        }
+        if let Some((buf, row, w, h)) = readback {
+            let (cell, b2, bgra) = (self.photo.clone(), buf.clone(), self.config.format.remove_srgb_suffix() == wgpu::TextureFormat::Bgra8Unorm);
+            buf.slice(..).map_async(wgpu::MapMode::Read, move |r| {
+                if r.is_err() {
+                    return;
+                }
+                let Ok(data) = b2.slice(..).get_mapped_range() else { return };
+                let mut out = Vec::with_capacity((w * h * 4) as usize);
+                for y in 0..h as usize {
+                    for px in data[y * row as usize..][..w as usize * 4].chunks_exact(4) {
+                        out.extend_from_slice(&if bgra { [px[2], px[1], px[0], 255] } else { [px[0], px[1], px[2], 255] });
+                    }
+                }
+                drop(data);
+                b2.unmap();
+                *cell.borrow_mut() = Some(out);
+            });
+        }
+    }
+}
