@@ -35,7 +35,69 @@ pub struct Dog {
     pub stride: f32,  // animation phase
     pub has_ball: bool,
     pub ball: Option<(f32, f32)>,
+    #[serde(skip)]
+    pub anim_t: f32, // animation clock: tail, breathing, digging
+    #[serde(skip)]
+    pub anim: DogAnim,
 }
+
+/// Smoothed animation state, eased toward per-behaviour targets every frame so poses blend instead of snapping.
+/// Read by props::dog_pose.
+#[derive(Clone, Debug, Default)]
+pub struct DogAnim {
+    pub speed: f32,    // ground speed, m/s
+    pub nap: f32,      // 0 standing … 1 lying down
+    pub pitch: f32,    // head, + up
+    pub droop: f32,    // tail, + down
+    pub look: f32,     // head turn
+    pub wag: f32,      // tail wag amplitude
+    pub wag_ph: f32,   // tail wag phase
+    pub dig: f32,      // front paws scraping
+    pub paw: f32,      // one paw pawing at the lawn
+    pub pant: f32,     // hot or after a run
+    pub yaw_rate: f32, // rad/s: the head leads turns and the body leans into them
+}
+pub const LEG_LEN: f32 = 0.41; // shoulder to paw on the baked mesh, m
+/// Leg swing amplitude at a speed; the stride rate follows from it so planted paws don't skate.
+pub fn swing_amp(speed: f32) -> f32 {
+    0.3 + 0.12 * ((speed - 1.5) / 3.0).clamp(0.0, 1.0)
+}
+impl Dog {
+    fn animate(&mut self, dt: f32, speed: f32, dyaw: f32, hot: bool) {
+        use std::f32::consts::PI;
+        let a = &mut self.anim;
+        let ease = |x: &mut f32, to: f32, rate: f32| *x += (to - *x) * (1.0 - (-rate * dt).exp());
+        let t = self.anim_t;
+        ease(&mut a.speed, speed, 8.0);
+        ease(&mut a.yaw_rate, dyaw / dt.max(1e-3), 6.0);
+        // one stride covers what the planted paws sweep (2 L sin A per half cycle); capped near 4 Hz for the run
+        let w = (a.speed * PI / (2.0 * LEG_LEN * swing_amp(a.speed).sin())).min(2.0 * PI * 4.0);
+        self.stride += w * dt;
+        let st = self.state;
+        let standing = a.speed < 0.3;
+        ease(&mut a.nap, (st == 3) as u8 as f32, 1.6);
+        let pitch = match st {
+            2 => -0.5,
+            3 => -0.3,
+            5 => 0.25 + (t * 12.0).sin().max(0.0) * 0.12,
+            6 => -0.45,
+            7 => -0.65,
+            8 => -0.3,
+            _ => 0.05,
+        };
+        ease(&mut a.pitch, pitch, 5.0);
+        ease(&mut a.droop, match st { 3 => 0.6, 2 => 0.15, 5 => -0.1, _ => 0.0 }, 3.0);
+        let idle_look = if standing && st != 3 { (t * 0.6).sin() * 0.3 + (t * 1.7).sin() * 0.06 } else { 0.0 };
+        ease(&mut a.look, idle_look - (a.yaw_rate * 0.3).clamp(-0.5, 0.5), 4.0);
+        let happy = matches!(st, 0 | 4);
+        ease(&mut a.wag, if st == 3 { 0.0 } else if happy { 0.55 } else { 0.25 } * (0.6 + self.bond * 0.6), 3.0);
+        a.wag_ph += dt * if happy { 13.0 } else { 6.0 };
+        ease(&mut a.dig, (st == 6) as u8 as f32, 6.0);
+        ease(&mut a.paw, (st == 8) as u8 as f32, 6.0);
+        ease(&mut a.pant, (hot || a.speed > 3.0) as u8 as f32, 0.5);
+    }
+}
+
 impl Dog {
     pub fn new(name: &str, breed: u8) -> Self {
         Dog { name: name.into(), breed: breed.min(5), x: 22.0, z: 14.0, energy: 1.0, bond: 0.4, walked_day: -1, ..Default::default() }
@@ -88,14 +150,17 @@ impl Dog {
             3 | 5 | 6 | 8 if to.length() < 0.5 => 0.0,
             _ => 1.6,
         };
+        self.anim_t += dt;
+        let yaw0 = self.yaw;
+        let mut v = 0.0;
         if to.length() > 0.3 && speed > 0.0 {
+            v = speed;
             let step = to.normalize() * (speed * dt).min(to.length());
             self.x += step.x;
             self.z += step.y;
             let want = step.y.atan2(step.x);
             let dyaw = ((want - self.yaw + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU)) - std::f32::consts::PI;
             self.yaw += dyaw * (6.0 * dt).min(1.0);
-            self.stride += speed * dt * 3.2;
         } else {
             match self.state {
                 3 => self.energy = (self.energy + dt / 900.0).min(1.0),
@@ -124,9 +189,11 @@ impl Dog {
                 self.x += st.x;
                 self.z += st.y;
                 self.yaw = to.y.atan2(to.x);
-                self.stride += 5.0 * dt * 3.2;
+                v = 5.0;
             }
         }
+        let dyaw = ((self.yaw - yaw0 + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU)) - std::f32::consts::PI;
+        self.animate(dt, v, dyaw, hot);
         self.x = self.x.clamp(0.5, 134.5);
         self.z = self.z.clamp(0.5, 58.5);
         fx

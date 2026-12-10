@@ -14,6 +14,7 @@ if command -v wasm-opt >/dev/null; then
   wasm-opt -O3 --enable-threads --enable-bulk-memory dist/pkg-mt/homestead_bg.wasm -o dist/pkg-mt/homestead_bg.wasm
 fi
 cp web/index.html web/_headers web/sw.js dist/
+cp -r web/assets dist/  # the dog's mesh and textures (tools/dogbake), fetched by the worker
 # the glue resolves its .wasm next to itself; the worker picks pkg/ or pkg-mt/ at runtime
 bun build web/main.ts --outfile dist/main.js --target browser
 bun build web/worker.ts --outfile dist/worker.js --target browser

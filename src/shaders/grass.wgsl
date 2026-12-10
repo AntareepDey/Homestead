@@ -10,7 +10,25 @@ struct BladeData { a: vec4<f32>, b: vec4<f32>, c: vec4<f32> }; // a: base.x, bas
 const CULL_W: u32 = 800u;   // 80 m window of 10 cm cells around the camera
 const MAX_D: f32 = 38.0;
 
-fn bake_blade(cx: i32, cz: i32, b: u32, lod: u32, cnt: u32, t: vec4<u32>) -> BladeData {
+// Blade count, width and tip tint are continuous in distance: the near-field ring used to switch from 16 thin
+// blades to 3 wide ones in one step, which read as a hard circle around the player. Coverage (count x width)
+// now blends smoothly between the old per-LOD values, and the last blade of a cell narrows to nothing instead
+// of popping. The LOD bucket only picks the segment count, inside the blend where blades are already sparse.
+fn grass_r0() -> f32 { let q = u.grass.w; return select(select(7.0, 5.5, q < 1.5), 4.5, q < 0.5); }
+fn near_t(d: f32) -> f32 { let r0 = grass_r0(); return smoothstep(r0 * 0.7, r0 * 1.2, d); } // blend over ~3 m; wider costs more dense blades
+/// (blades per cell as a real number, coverage = blades x relative width)
+fn grass_density(d: f32) -> vec2<f32> {
+  let q = u.grass.w;
+  let n0 = select(select(16.0, 12.0, q < 1.5), 8.0, q < 0.5);
+  let n1 = select(3.0, 2.0, q < 1.5);
+  let n2 = select(1.0, 2.0, q > 1.5);
+  let t1 = near_t(d); let t2 = smoothstep(12.0, 18.0, d); let t3 = smoothstep(21.0, 27.0, d) * select(0.0, 1.0, q > 1.5);
+  let c2 = n2 * select(3.0, 4.2, n2 < 1.5);
+  var n = mix(mix(n0, n1, t1), n2, t2); var c = mix(mix(n0, n1 * 1.7, t1), c2, t2);
+  n = mix(n, 1.0, t3); c = mix(c, 4.2, t3);
+  return vec2(n, c);
+}
+fn bake_blade(cx: i32, cz: i32, b: u32, lod: u32, nc: vec2<f32>, t: vec4<u32>) -> BladeData {
   let ux = u32(cx); let uz = u32(cz);
   let seed = vec2(hashu(ux, uz, b * 16u + 1u) * 97.0, hashu(ux, uz, b * 16u + 2u) * 89.0); // decorrelated seed
   let jit = vec2(hashu(ux, uz, b * 16u + 3u), hashu(ux, uz, b * 16u + 4u));
@@ -19,7 +37,7 @@ fn bake_blade(cx: i32, cz: i32, b: u32, lod: u32, cnt: u32, t: vec4<u32>) -> Bla
   let vc = voronoi(base * 2.4);
   let fa = fract(mix(hash2(seed + 5.0), vc.y, 0.5)) * 6.2832;
   let h = f32(t.r) / 1000.0 * (0.65 + 0.7 * hashu(ux, uz, b * 16u + 5u)) * (0.85 + 0.3 * vc.y);
-  let wide = select(select(3.0, 1.7, lod == 1u), 1.0, lod == 0u) * select(1.0, 1.4, cnt == 1u);
+  let wide = nc.y / nc.x * sat(nc.x - f32(b)); // the cell's last blade fades out by narrowing
   let w0 = (0.0035 + 0.003 * hash2(seed + 9.0)) * wide;
   // lean: mower stripes, clump, randomness, wind gusts, flutter, trampling
   let ss = f32(t.b & 63u) / 63.0;
@@ -86,18 +104,16 @@ fn bake_blade(cx: i32, cz: i32, b: u32, lod: u32, cnt: u32, t: vec4<u32>) -> Bla
     let m = r * 2.0 / max(pc.w, 0.05) + 0.04;
     if abs(pc.x) > pc.w * (1.0 + m) + r || abs(pc.y) > pc.w * (1.0 + m) + r { return; }
   }
-  var caps = array<u32, 3>(96000u, 160000u, 192000u);
-  var base = array<u32, 3>(0u, 96000u, 256000u);
-  let q = u.grass.w;
-  var lod = 2u; var n = 1u;
-  let r0 = select(select(7.0, 5.5, q < 1.5), 4.5, q < 0.5);
-  if d < r0 { lod = 0u; n = select(select(16u, 12u, q < 1.5), 8u, q < 0.5); }
-  else if d < 15.0 { lod = 1u; n = select(3u, 2u, q < 1.5); }
-  else if d < 24.0 && q > 1.5 { n = 2u; }
+  var caps = array<u32, 3>(128000u, 160000u, 192000u); // must match GRASS_CAP / GRASS_BASE in render.rs
+  var base = array<u32, 3>(0u, 128000u, 288000u);
+  let nc = grass_density(d);
+  let n = u32(ceil(nc.x - 0.02));
+  var lod = 2u;
+  if d < grass_r0() * 1.2 { lod = 0u; } else if d < 18.0 { lod = 1u; }
   for (var b = 0u; b < n; b++) {
     let slot = atomicAdd(&args[lod * 4u + 1u], 1u);
     if slot >= caps[lod] { atomicSub(&args[lod * 4u + 1u], 1u); return; }
-    blades_out[base[lod] + slot] = bake_blade(cx, cz, b, lod, n, t);
+    blades_out[base[lod] + slot] = bake_blade(cx, cz, b, lod, nc, t);
   }
 }
 
@@ -131,7 +147,7 @@ fn blade_vertex(bd: BladeData, vi: u32) -> Blade {
   var c = pk.rgb * 0.5;
   let tipv = hash2(bd.a.xy * 37.0);
   // far LODs are a few pixels wide: no tip tint there or it reads as yellow speckle
-  c = mix(c * vec3(0.9, 0.95, 0.8), c * vec3(1.15, 1.08, 0.75), smoothstep(0.55, 1.0, s) * (0.3 + 0.4 * tipv) * select(0.25, 1.0, lod == 0u));
+  c = mix(c * vec3(0.9, 0.95, 0.8), c * vec3(1.15, 1.08, 0.75), smoothstep(0.55, 1.0, s) * (0.3 + 0.4 * tipv) * (1.0 - 0.75 * near_t(distance(bd.a.xy, u.cam.xz))));
   let flower = pk.a * 4.0;
   if flower > 0.75 && s > 0.9 {
     if flower > 3.25 { c = vec3(0.6, 0.52, 0.32); }                 // seed head

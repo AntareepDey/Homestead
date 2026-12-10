@@ -315,54 +315,129 @@ pub fn live_props(w: &World, out: &mut Vec<V>) {
     }
 }
 
-/// A procedural quadruped: torso, chest, head with ears and muzzle, a wagging tail, four legs in a walking gait.
-pub fn dog(out: &mut Vec<V>, d: &crate::life::Dog) {
-    let coat = match d.breed {
-        0 => [0.85, 0.7, 0.45],
-        1 => [0.85, 0.6, 0.3],
-        2 => [0.08, 0.08, 0.08],
-        3 => [0.45, 0.3, 0.15],
-        4 => [0.7, 0.45, 0.2],
-        _ => [0.5, 0.38, 0.25],
-    };
-    let size = match d.breed {
+/// The dog (baked by tools/dogbake from Models/Dog): the mesh and textures are fetched at runtime (web/assets),
+/// only the rig header is compiled in for the CPU-side pose. Drawn from static GPU buffers and posed in the vertex
+/// shader (scene.wgsl `vs_dog`) from a `DogU` per frame.
+pub const DOG_RIG: &[u8] = include_bytes!("assets/dog_rig.bin");
+pub const DOG_HDR: usize = 16 + 12 * 16;
+fn rig_f(i: usize) -> Vec3 {
+    let f = |k: usize| f32::from_le_bytes(DOG_RIG[16 + i * 16 + k * 4..][..4].try_into().unwrap());
+    Vec3::new(f(0), f(1), f(2))
+}
+/// (vertices, LOD0 indices, LOD1 indices) of a dog.bin / dog_rig.bin header
+pub fn dog_counts(hdr: &[u8]) -> (usize, usize, usize) {
+    let u = |k: usize| u32::from_le_bytes(hdr[k * 4..k * 4 + 4].try_into().unwrap()) as usize;
+    (u(0), u(1), u(2))
+}
+
+/// Per-frame pose, matches `DogU` in scene.wgsl.
+#[repr(C)]
+#[derive(Clone, Copy, Default, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct DogU {
+    pub m: [[f32; 4]; 4],    // local (x forward, y up, ground at 0) -> world, with body pitch and lean
+    pub piv: [[f32; 4]; 10], // xyz joint; w: 4 hips swing (+ = paw forward), tail wag amplitude, neck pitch (+ = up), 4 wrists/hocks flex
+    pub q: [[f32; 4]; 2],    // dequantization: bbox min, bbox size
+    pub tint: [f32; 4],      // coat multiplier, w = dirt
+    pub misc: [f32; 4],      // tail droop, head turn, body lift (nap drop, bob, breath), tail wag phase
+    pub fur: [f32; 4],       // shell length (m, 0 = off), shell count, unused, unused
+}
+
+pub fn dog_size(breed: u8) -> f32 {
+    match breed {
         4 => 0.75,
         2 => 0.9,
         3 => 1.1,
         _ => 1.0,
+    }
+}
+
+/// The rig's joint angles from the dog's smoothed animation state (life::DogAnim).
+pub fn dog_pose(d: &crate::life::Dog) -> DogU {
+    use std::f32::consts::PI;
+    const GOLDEN: [f32; 3] = [0.85, 0.6, 0.3]; // the scan's own coat
+    let coat = match d.breed {
+        0 => [0.85, 0.7, 0.45],
+        2 => [0.08, 0.08, 0.08],
+        3 => [0.45, 0.3, 0.15],
+        4 => [0.7, 0.45, 0.2],
+        5 => [0.5, 0.38, 0.25],
+        _ => GOLDEN,
     };
-    let c = m(coat, M_HEDGE);
-    let dark = m([coat[0] * 0.5, coat[1] * 0.5, coat[2] * 0.5], M_HEDGE);
-    let f = Vec3::new(d.yaw.cos(), 0.0, d.yaw.sin());
-    let s = Vec3::new(-f.z, 0.0, f.x);
-    let napping = d.state == 3;
-    let body_h = if napping { 0.18 } else { 0.48 } * size;
-    let b = Vec3::new(d.x, body_h, d.z);
-    let ph = d.stride;
-    let bob = if napping { 0.0 } else { (ph * 2.0).sin().abs() * 0.015 };
-    blob(out, b + Vec3::Y * bob, Vec3::new(0.0, 0.0, 0.0) + (f.abs() * 0.38 + s.abs() * 0.14 + Vec3::Y * 0.15) * size, c);
-    blob(out, b + f * 0.28 * size + Vec3::Y * (0.04 + bob), (f.abs() * 0.15 + s.abs() * 0.15 + Vec3::Y * 0.17) * size, c);
-    let head = b + f * 0.48 * size + Vec3::Y * (if napping { 0.02 } else { 0.18 } * size + bob);
-    blob(out, head, Vec3::splat(0.11 * size), c);
-    blob(out, head + f * 0.12 * size - Vec3::Y * 0.03 * size, (f.abs() * 0.08 + s.abs() * 0.05 + Vec3::Y * 0.05) * size, dark);
-    for e in [-1.0f32, 1.0] {
-        blob(out, head + s * e * 0.08 * size + Vec3::Y * 0.06 * size - f * 0.02, (s.abs() * 0.025 + Vec3::Y * 0.07 + f.abs() * 0.04) * size, dark);
+    let a = &d.anim;
+    let (t, ph) = (d.anim_t, d.stride);
+    let mv = (a.speed / 1.2).clamp(0.0, 1.0); // how much of the walk cycle shows
+    let amp = crate::life::swing_amp(a.speed);
+    let mut hip = [0.0f32; 4];
+    let mut knee = [0.0f32; 4];
+    for k in 0..4 {
+        let phase = ph + if k == 0 || k == 3 { 0.0 } else { PI }; // trot: diagonal pairs together
+        hip[k] = phase.sin() * amp * mv;
+        // swing phase (paw travelling forward): the wrist folds the paw back, the hock lifts it forward; stance: straight
+        let lift = phase.cos().max(0.0).powf(1.5) * mv;
+        knee[k] = if k < 2 { -0.9 * lift } else { 0.75 * lift };
     }
-    let wag = (ph * 3.0 + d.bond * 9.0).sin() * 0.4 * if d.state == 0 || d.state == 4 { 1.5 } else { 0.5 };
-    let tail_base = b - f * 0.36 * size + Vec3::Y * 0.08 * size;
-    push_cyl(out, tail_base, tail_base - f * 0.25 * size + s * wag * 0.15 + Vec3::Y * 0.18 * size, 0.035 * size, 0.015 * size, 5, c);
-    if !napping {
-        for (k, (fx, sx)) in [(0.26f32, 0.1f32), (0.26, -0.1), (-0.26, 0.1), (-0.26, -0.1)].iter().enumerate() {
-            let phase = ph + if k == 0 || k == 3 { 0.0 } else { std::f32::consts::PI };
-            let swing = phase.sin() * 0.12 * size;
-            let hip = b + f * fx * size + s * sx * size - Vec3::Y * 0.05 * size;
-            let foot = Vec3::new(hip.x, 0.02, hip.z) + f * swing;
-            push_cyl(out, hip, foot + Vec3::Y * (phase.cos().max(0.0) * 0.05), 0.04 * size, 0.03 * size, 5, c);
-        }
+    // digging: front paws scrape alternately, paws curling back on the pull
+    for k in 0..2 {
+        let s = (t * 14.0 + k as f32 * PI).sin();
+        hip[k] += (0.3 + 0.5 * s - hip[k]) * a.dig;
+        knee[k] += (-0.8 * s.max(0.0) - knee[k]) * a.dig;
     }
-    if d.has_ball {
-        blob(out, head + f * 0.16 * size, Vec3::splat(0.035), m([0.8, 0.95, 0.2], M_TRIM));
+    // pawing at the lawn: one front paw
+    let s = (t * 7.0).sin().max(0.0);
+    hip[0] += (0.7 * s - hip[0]) * a.paw;
+    knee[0] += (-0.6 * s - knee[0]) * a.paw;
+    // lying down: front legs stretched forward (sphinx), hind legs folded under
+    const NAP_HIP: [f32; 4] = [1.35, 1.35, 1.2, 1.2];
+    const NAP_KNEE: [f32; 4] = [0.15, 0.15, -2.0, -2.0];
+    for k in 0..4 {
+        hip[k] += (NAP_HIP[k] - hip[k]) * a.nap;
+        knee[k] += (NAP_KNEE[k] - knee[k]) * a.nap;
     }
+    let bob = (ph * 2.0).cos(); // two bounces per stride
+    let pitch = a.pitch - 0.04 * bob * mv + (t * 16.0).sin() * 0.025 * a.pant;
+    let lift = (0.012 * bob * mv) * (1.0 - a.nap) - 0.22 * a.nap + (t * 1.4).sin() * 0.004 * a.nap;
+    let mut piv = [[0.0; 4]; 10];
+    for (k, p) in piv.iter_mut().enumerate() {
+        let v = rig_f(k);
+        let w = match k {
+            0..=3 => hip[k],
+            4 => a.wag,
+            5 => pitch,
+            _ => knee[k - 6],
+        };
+        *p = [v.x, v.y, v.z, w];
+    }
+    // the body pitches with the trot and when digging, and leans into turns
+    let body_pitch = 0.02 * (ph * 2.0).sin() * mv - 0.1 * a.dig;
+    let roll = (-a.yaw_rate * a.speed * 0.03).clamp(-0.15, 0.15) * (1.0 - a.nap);
+    let m = glam::Mat4::from_translation(Vec3::new(d.x, 0.0, d.z))
+        * glam::Mat4::from_rotation_y(-d.yaw)
+        * glam::Mat4::from_rotation_z(body_pitch)
+        * glam::Mat4::from_rotation_x(roll)
+        * glam::Mat4::from_scale(Vec3::splat(dog_size(d.breed)));
+    let (q0, q1) = (rig_f(10), rig_f(11));
+    DogU {
+        m: m.to_cols_array_2d(),
+        piv,
+        q: [[q0.x, q0.y, q0.z, 0.0], [q1.x, q1.y, q1.z, 0.0]],
+        tint: [coat[0] / GOLDEN[0], coat[1] / GOLDEN[1], coat[2] / GOLDEN[2], d.dirt.clamp(0.0, 1.0)],
+        misc: [a.droop + 0.08 * bob * mv, a.look, lift, a.wag_ph],
+        fur: [0.0; 4],
+    }
+}
+
+/// What the dog carries: the ball sits in its mouth, following the head.
+pub fn dog(out: &mut Vec<V>, d: &crate::life::Dog) {
+    if !d.has_ball {
+        return;
+    }
+    let p = dog_pose(d);
+    let neck = Vec3::from_slice(&p.piv[5][..3]);
+    let mouth = Vec3::new(rig_f(10).x + rig_f(11).x - 0.04, neck.y + 0.1, 0.0); // the snout tip, a little behind and below
+    let r = glam::Quat::from_rotation_y(p.misc[1]) * glam::Quat::from_rotation_z(p.piv[5][3]);
+    let local = neck + r * (mouth - neck) + Vec3::Y * p.misc[2];
+    let w = glam::Mat4::from_cols_array_2d(&p.m).transform_point3(local);
+    blob(out, w, Vec3::splat(0.035), m([0.8, 0.95, 0.2], M_TRIM));
 }
 
 /// The mower in front of the player (or under them on the ride-on), by type.
@@ -494,5 +569,23 @@ mod tests {
         live_props(&w, &mut v);
         mower(&mut v, &w);
         assert!(v.len() > 1000 && v.len() < 400_000, "{} verts", v.len());
+        // the baked dog: counts match the file, indices in range, rig bones valid, header matches the compiled rig
+        let bin = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/web/assets/dog.bin")).unwrap();
+        assert_eq!(&bin[..DOG_HDR], DOG_RIG, "web/assets/dog.bin and src/assets/dog_rig.bin come from the same bake");
+        let (nv, ni0, ni1) = dog_counts(&bin);
+        let pad = |n: usize| (n * 2).next_multiple_of(4);
+        assert_eq!(bin.len(), DOG_HDR + nv * 16 + pad(ni0) + pad(ni1));
+        let ib = &bin[DOG_HDR + nv * 16..];
+        let idx = |i: usize| u16::from_le_bytes([ib[i * 2], ib[i * 2 + 1]]) as usize;
+        assert!((0..ni0).chain((0..ni1).map(|i| i + pad(ni0) / 2)).all(|i| idx(i) < nv));
+        assert!((0..nv).all(|i| bin[DOG_HDR + i * 16 + 7] >> 4 <= 10));
+        let mut d = crate::life::Dog::new("Rex", 1);
+        d.has_ball = true;
+        let p = dog_pose(&d);
+        assert!(p.m[3][0] == d.x && p.tint[..3].iter().all(|&t| (t - 1.0).abs() < 1e-6), "golden retriever is the scan's own coat");
+        let mut b = vec![];
+        dog(&mut b, &d);
+        let ball = Vec3::from(b[0].p);
+        assert!((ball.x - d.x - 0.55).abs() < 0.15 && ball.y > 0.4 && ball.y < 0.75, "ball in the mouth: {ball:?}");
     }
 }

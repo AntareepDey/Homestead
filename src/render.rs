@@ -13,8 +13,8 @@ const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 pub const SHADOW_RES: u32 = 2048;
 const BLOOM_MIPS: u32 = 6;
 const CULL_W: u32 = 800;
-const GRASS_BASE: [u64; 3] = [0, 96_000, 256_000];
-const GRASS_CAP: [u64; 3] = [96_000, 160_000, 192_000];
+const GRASS_BASE: [u64; 3] = [0, 128_000, 288_000]; // must match cs_grass in grass.wgsl
+const GRASS_CAP: [u64; 3] = [128_000, 160_000, 192_000];
 const GRASS_VERTS: [u32; 3] = [15, 9, 5];
 pub const SUN_I: f32 = 20.0;
 /// Profiled passes, in order (see `Gpu::draw`).
@@ -187,6 +187,13 @@ struct Targets {
     g_final: [wgpu::BindGroup; 2],
 }
 
+struct DogGpu {
+    vb: wgpu::Buffer,
+    ib: wgpu::Buffer,
+    lods: [std::ops::Range<u32>; 2], // index ranges: near, far + shadow
+    g: wgpu::BindGroup,
+}
+
 struct Layouts {
     comp: wgpu::BindGroupLayout,
     aol: wgpu::BindGroupLayout,
@@ -248,6 +255,15 @@ pub struct Gpu {
     /// slowly changing props (plants, placed items, hedge growth…): uploaded only when rebuilt
     props_vb: wgpu::Buffer,
     props_n: u32,
+    /// the dog: static quantized mesh (once its assets have been fetched), posed per frame by a uniform (scene.wgsl vs_dog)
+    dog: Option<DogGpu>,
+    bgl_dog: wgpu::BindGroupLayout,
+    dog_ub: wgpu::Buffer,
+    /// this frame: (lod, fur shells) or None
+    dog_draw: Option<(usize, u32)>,
+    p_dog: wgpu::RenderPipeline,
+    p_dog_fur: wgpu::RenderPipeline,
+    p_sh_dog: wgpu::RenderPipeline,
     sampler: wgpu::Sampler,
     g_scene: wgpu::BindGroup,
     g_atmo: wgpu::BindGroup,
@@ -458,6 +474,7 @@ impl Gpu {
         let bgl_atmo = mk_bgl(&[ent(0, f, ub())]);
         let bgl_shc = mk_bgl(&[ent(0, c, ub()), ent(2, c, samp_f()), ent(7, c, txf()), ent(12, c, sb(false))]);
         let bgl_sv = mk_bgl(&[ent(0, f, ub()), ent(3, f, sb(true))]);
+        let bgl_dog = mk_bgl(&[ent(30, vf, ub()), ent(31, f, txf()), ent(32, f, txf())]);
         let bgl_surf = mk_bgl(&[ent(15, vf, ub()), ent(16, f, txf()), ent(17, f, tx(Ts::Float { filterable: false }, Td::D2, false)), ent(25, f, txf())]);
         let layouts = Layouts {
             comp: mk_bgl(&[ent(6, f, txf()), ent(7, f, tx(Ts::Float { filterable: false }, Td::D2, false)), ent(8, f, tx(Ts::Depth, Td::D2, false)), ent(18, f, tx(Ts::Float { filterable: false }, Td::D2, false)), ent(19, f, txf())]),
@@ -545,6 +562,14 @@ impl Gpu {
             a2c: false,
         });
         let sh_d = Some((true, Less, true));
+        let v_dog = wgpu::VertexBufferLayout {
+            array_stride: 16,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &wgpu::vertex_attr_array![0 => Uint16x4, 1 => Snorm8x4, 2 => Unorm16x2],
+        };
+        let p_dog = rp(Pd { m: &sm, vs: "vs_dog", fs: Some("fs_dog"), layout: &lay(&[&bgl_scene, &bgl_dog]), vb: Some(v_dog.clone()), strip: false, targets: main_t(), depth: msd, samples: MSAA, a2c: false });
+        let p_dog_fur = rp(Pd { m: &sm, vs: "vs_dog_fur", fs: Some("fs_dog_fur"), layout: &lay(&[&bgl_scene, &bgl_dog]), vb: Some(v_dog.clone()), strip: false, targets: main_t(), depth: msd, samples: MSAA, a2c: false });
+        let p_sh_dog = rp(Pd { m: &sm, vs: "vs_shadow_dog", fs: None, layout: &lay(&[&bgl_sg, &bgl_dog]), vb: Some(v_dog), strip: false, targets: vec![], depth: sh_d, samples: 1, a2c: false });
         let p_sh_mesh = rp(Pd { m: &sm, vs: "vs_shadow_mesh", fs: None, layout: &l_sg, vb: Some(v_mesh.clone()), strip: false, targets: vec![], depth: sh_d, samples: 1, a2c: false });
         let p_sh_leaf = rp(Pd { m: &sm, vs: "vs_shadow_leaf", fs: Some("fs_shadow_leaf"), layout: &l_sg, vb: Some(v_leaf.clone()), strip: false, targets: vec![], depth: sh_d, samples: 1, a2c: false });
         let p_sh_grass = rp(Pd { m: &sm, vs: "vs_grass_shadow", fs: None, layout: &l_sg_grass, vb: None, strip: true, targets: vec![], depth: sh_d, samples: 1, a2c: false });
@@ -695,6 +720,7 @@ impl Gpu {
         let dyn_vb = device.create_buffer(&wgpu::BufferDescriptor { label: None, size: 1 << 20, usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
 
         let props_vb = device.create_buffer(&wgpu::BufferDescriptor { label: Some("props"), size: 1 << 20, usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+        let dog_ub = device.create_buffer(&wgpu::BufferDescriptor { label: Some("dog pose"), size: std::mem::size_of::<crate::props::DogU>() as u64, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
         let quality = 1;
         let t = Self::targets(&device, &config, quality, &layouts, &pbuf, &expo, &sampler, hist_fmt);
         Ok(Gpu {
@@ -744,6 +770,13 @@ impl Gpu {
             dyn_vb,
             props_vb,
             props_n: 0,
+            dog: None,
+            bgl_dog,
+            dog_ub,
+            dog_draw: None,
+            p_dog,
+            p_dog_fur,
+            p_sh_dog,
             sampler,
             g_scene,
             g_atmo,
@@ -929,6 +962,69 @@ impl Gpu {
         rp.draw(0..3, 0..1);
     }
 
+    /// The dog's assets, fetched by the worker: dog.bin (see props::DOG_HDR) and square RGBA8 albedo + normal map.
+    pub fn set_dog_assets(&mut self, bin: &[u8], albedo: &[u8], normal: &[u8], size: u32) {
+        let (nv, ni0, ni1) = crate::props::dog_counts(bin);
+        let body = &bin[crate::props::DOG_HDR..];
+        let n0 = (ni0 as u32).next_multiple_of(2); // each index list is padded to 4 B
+        let vb = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("dog"), contents: &body[..nv * 16], usage: wgpu::BufferUsages::VERTEX });
+        let ib = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("dog idx"), contents: &body[nv * 16..], usage: wgpu::BufferUsages::INDEX });
+        let tex = |data: &[u8], label| {
+            // box-filtered mip chain so the coat doesn't shimmer at a distance
+            let mips = size.ilog2() + 1;
+            let mut all = data.to_vec();
+            let (mut lvl, mut w) = (data.to_vec(), size as usize);
+            while w > 1 {
+                let h = w / 2;
+                let mut next = vec![0u8; h * h * 4];
+                for y in 0..h {
+                    for x in 0..h {
+                        for c in 0..4 {
+                            let at = |dx: usize, dy: usize| lvl[((y * 2 + dy) * w + x * 2 + dx) * 4 + c] as u32;
+                            next[(y * h + x) * 4 + c] = ((at(0, 0) + at(1, 0) + at(0, 1) + at(1, 1) + 2) / 4) as u8;
+                        }
+                    }
+                }
+                all.extend(&next);
+                (lvl, w) = (next, h);
+            }
+            let t = self.device.create_texture_with_data(
+                &self.queue,
+                &wgpu::TextureDescriptor { label: Some(label), size: wgpu::Extent3d { width: size, height: size, depth_or_array_layers: 1 }, mip_level_count: mips, sample_count: 1, dimension: wgpu::TextureDimension::D2, format: wgpu::TextureFormat::Rgba8Unorm, usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST, view_formats: &[], texture_binding_view_dimension: None },
+                wgpu::util::TextureDataOrder::LayerMajor,
+                &all,
+            );
+            tv(&t)
+        };
+        let (ta, tn) = (tex(albedo, "dog albedo"), tex(normal, "dog normal"));
+        let g = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("dog"),
+            layout: &self.bgl_dog,
+            entries: &[bge(30, self.dog_ub.as_entire_binding()), bge(31, wgpu::BindingResource::TextureView(&ta)), bge(32, wgpu::BindingResource::TextureView(&tn))],
+        });
+        self.dog = Some(DogGpu { vb, ib, lods: [0..ni0 as u32, n0..n0 + ni1 as u32], g });
+    }
+    /// The dog's pose for the next frame and its distance from the camera, or None when there is no dog.
+    /// Near: full mesh with fur shells fading in; far: the light LOD. Shadows always use the light LOD.
+    pub fn set_dog(&mut self, d: Option<(&crate::props::DogU, f32)>) {
+        self.dog_draw = d.filter(|_| self.dog.is_some()).map(|(d, dist)| {
+            const SHELLS: u32 = 6;
+            let fur = if self.quality >= 1 { 0.014 * (1.0 - ((dist - 3.0) / 4.0).clamp(0.0, 1.0)) } else { 0.0 };
+            let mut d = *d;
+            d.fur = [fur, SHELLS as f32, 0.0, 0.0];
+            self.queue.write_buffer(&self.dog_ub, 0, bytemuck::bytes_of(&d));
+            (if dist < 12.0 { 0 } else { 1 }, if fur > 0.0 { SHELLS } else { 0 })
+        });
+    }
+    fn draw_dog(&self, p: &mut wgpu::RenderPass<'_>, pipe: &wgpu::RenderPipeline, lod: usize, instances: u32) {
+        let Some(g) = &self.dog else { return };
+        p.set_pipeline(pipe);
+        p.set_bind_group(1, &g.g, &[]);
+        p.set_vertex_buffer(0, g.vb.slice(..));
+        p.set_index_buffer(g.ib.slice(..), wgpu::IndexFormat::Uint16);
+        p.draw_indexed(g.lods[lod].clone(), 0, 0..instances);
+    }
+
     pub fn draw(&mut self, u: &Uniforms, post: &PostU, cascades: [[[f32; 4]; 4]; 2], opaque: &[V], blend: &[V], photo: bool, nozzle: Option<(glam::Mat4, Vec3)>, props: Option<&[V]>) {
         self.frame += 1;
         let parity = (self.frame & 1) as usize;
@@ -1031,6 +1127,9 @@ impl Gpu {
                 p.set_vertex_buffer(0, self.props_vb.slice(..));
                 p.draw(0..self.props_n, 0..1);
             }
+            if self.dog_draw.is_some() && ci == 0 {
+                self.draw_dog(&mut p, &self.p_sh_dog, 1, 1);
+            }
             p.set_pipeline(&self.p_sh_leaf);
             p.set_vertex_buffer(0, self.leaf_vb.slice(..));
             let cm = glam::Mat4::from_cols_array_2d(if ci == 0 { &cascades[0] } else { &self.c1_mat });
@@ -1065,6 +1164,12 @@ impl Gpu {
             if self.props_n > 0 {
                 p.set_vertex_buffer(0, self.props_vb.slice(..));
                 p.draw(0..self.props_n, 0..1);
+            }
+            if let Some((lod, shells)) = self.dog_draw {
+                self.draw_dog(&mut p, &self.p_dog, lod, 1);
+                if shells > 0 {
+                    self.draw_dog(&mut p, &self.p_dog_fur, 0, shells);
+                }
             }
             p.set_pipeline(&self.p_surf);
             for (_, _, _, bg) in self.surfs.iter().enumerate().filter(|(si, _)| *si != SI_CAR).map(|(_, x)| x) {

@@ -462,6 +462,8 @@ impl Game {
             crate::props::world_props(&self.w, &mut self.props);
         }
         crate::props::live_props(&self.w, &mut op);
+        let dog = self.w.x.life.dog.as_ref().map(|d| (crate::props::dog_pose(d), eye.distance(Vec3::new(d.x, 0.4, d.z))));
+        self.gpu.set_dog(dog.as_ref().map(|(u, dist)| (u, *dist)));
         self.effects(&mut bl, dt, eye, right, up, hr.wind);
         self.gpu.draw(&u, &post, [c0.to_cols_array_2d(), c1.to_cols_array_2d()], &op, &bl, std::mem::take(&mut self.photo), nozzle, fresh.then_some(self.props.as_slice()));
     }
@@ -854,6 +856,18 @@ impl Game {
                 self.w.next_step = (t / 10.0).floor() * 10.0 + 10.0;
                 self.w.refresh_weather();
             }
+        }
+    }
+    /// The dog's mesh and textures, fetched and decoded by the worker (square RGBA8 images).
+    pub fn set_dog_assets(&mut self, bin: &[u8], albedo: &[u8], normal: &[u8], size: u32) {
+        self.gpu.set_dog_assets(bin, albedo, normal, size);
+    }
+    /// Dev: place and pose the dog (photos and checks). state indexes life::DOG_STATES.
+    /// `to` (optional [x, z]) sends it walking there, for watching the gait.
+    pub fn dev_dog(&mut self, x: f32, z: f32, yaw: f32, state: u8, to: Option<Vec<f32>>) {
+        if let Some(d) = self.w.x.life.dog.as_mut() {
+            let t = to.filter(|t| t.len() == 2).map_or((x, z), |t| (t[0], t[1]));
+            (d.x, d.z, d.yaw, d.state, d.target, d.state_t) = (x, z, yaw, state, t, 1e9);
         }
     }
     /// Graphics quality tier: 0 low, 1 medium (iGPU default), 2 high.

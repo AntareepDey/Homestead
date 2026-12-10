@@ -1,0 +1,12 @@
+# Rust build output (every crate, including tools/dogbake)
+target/
+# raw source art (hundreds of MB); the game ships the baked web/assets (tools/dogbake)
+/Models/
+# Python bytecode (tools/dogbake)
+__pycache__/
+# local secrets and tool state (Cloudflare / wrangler, Claude Code)
+.env
+.env.*
+.dev.vars
+.wrangler/
+.claude/settings.local.json

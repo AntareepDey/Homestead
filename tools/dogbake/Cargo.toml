@@ -1,0 +1,14 @@
+[package]
+name = "dogbake"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# Offline asset tool: Models/Dog (Blender 5 .blend, 700k tris) -> src/assets/dog.bin + dog_albedo.bin
+[dependencies]
+meshopt = "0.7"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+glam = "0.34"
+
+[profile.release]
+opt-level = 3

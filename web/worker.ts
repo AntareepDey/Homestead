@@ -17,7 +17,26 @@ let fetchedUntil = -1, fetching = false;
 const post = (m: any, t?: Transferable[]) => self.postMessage(m, t ?? []);
 const progress = (p: number, msg: string) => post({ t: "progress", p, msg });
 
+// The dog's mesh and textures (tools/dogbake): fetched once alongside the engine, JPEGs decoded by the browser.
+type DogAssets = { bin: Uint8Array; albedo: Uint8Array; normal: Uint8Array; size: number };
+let dogAssets: Promise<DogAssets | null> | null = null;
+async function rgba(url: string) {
+  const blob = await (await fetch(new URL(url, import.meta.url))).blob();
+  // no colour management or premultiplication: the normal map's bytes are data, not colour
+  const bm = await createImageBitmap(blob, { colorSpaceConversion: "none", premultiplyAlpha: "none" });
+  const cx = new OffscreenCanvas(bm.width, bm.height).getContext("2d", { willReadFrequently: true })!;
+  cx.drawImage(bm, 0, 0);
+  return { px: new Uint8Array(cx.getImageData(0, 0, bm.width, bm.height).data.buffer), size: bm.width };
+}
+function loadDog() {
+  dogAssets ??= Promise.all([fetch(new URL("./assets/dog.bin", import.meta.url)).then((r) => r.arrayBuffer()), rgba("./assets/dog_albedo.jpg"), rgba("./assets/dog_normal.jpg")])
+    .then(([bin, a, n]) => ({ bin: new Uint8Array(bin), albedo: a.px, normal: n.px, size: a.size }))
+    .catch((e) => (console.error("dog assets:", e), null));
+  return dogAssets;
+}
+
 async function boot(mt: boolean) {
+  loadDog();
   const base = mt ? "./pkg-mt/" : "./pkg/";
   progress(0.02, "Downloading the engine");
   const r = await fetch(new URL(base + "homestead_bg.wasm", import.meta.url));
@@ -50,6 +69,9 @@ async function start(save: Uint8Array | null, opts: string, elapsed: number, s: 
     game = null;
   }
   game = await mod.Game.create(canvas, save ?? undefined, opts, progress);
+  progress(0.9, "Fetching the dog");
+  const dog = await loadDog();
+  if (dog) game.set_dog_assets(dog.bin, dog.albedo, dog.normal, dog.size);
   game.set_fov(s.fov);
   game.set_quality(s.quality);
   baseQ = curQ = s.quality;

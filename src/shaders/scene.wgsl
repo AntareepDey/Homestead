@@ -801,7 +801,8 @@ fn face_uv(wp: vec3<f32>, n: vec3<f32>) -> vec2<f32> {
   if abs(n.x) > abs(n.z) { return vec2(wp.z, wp.y); }
   return vec2(wp.x, wp.y);
 }
-@fragment fn fs_mesh(in: MOut) -> FOut {
+@fragment fn fs_mesh(in: MOut) -> FOut { return shade_mesh(in); }
+fn shade_mesh(in: MOut) -> FOut {
   var n = normalize(in.n);
   let mat = in.c.a - 1.0;
   let wp = in.w;
@@ -871,6 +872,7 @@ fn face_uv(wp: vec3<f32>, n: vec3<f32>) -> vec2<f32> {
     n = normalize(n + bit * (ridges - 0.5) * 0.8);
     rough = 0.95;
   } else if abs(mat - 13.0) < 0.5 { rough = 0.2; // lamp lenses, lit at night
+  } else if abs(mat - 14.0) < 0.5 { rough = 0.7; // dog fur: albedo comes from the dog's texture (fs_dog)
   } else if abs(mat - 10.0) < 0.5 { rough = 0.45;
   } else if abs(mat - 11.0) < 0.5 { rough = 0.35; if luma(c) < 0.6 { f0 = c; c = c * 0.05; }
   } else if abs(mat - 12.0) < 0.5 { // brick
@@ -1055,6 +1057,87 @@ fn leaf_mask(uv: vec2<f32>, seed: f32, kind: f32) -> vec3<f32> {
   let vis = select(1.0, shadow(in.w, -v, in.pos.xy), u.light.y > 0.0);
   let c = in.c.rgb * (sh_irr(vec3(0.0, 1.0, 0.0)) * 1.3 + u.light_rad.rgb * (0.12 + fwd) * vis);
   return vec4(fogged(c, in.w), in.c.a);
+}
+
+// ---------- the dog: a baked scan, posed here from a few joint angles (props.rs `dog_pose`) ----------
+struct DogU { m: mat4x4<f32>, piv: array<vec4<f32>, 10>, q: array<vec4<f32>, 2>, tint: vec4<f32>, misc: vec4<f32>, fur: vec4<f32> };
+@group(1) @binding(30) var<uniform> dog: DogU;
+@group(1) @binding(31) var dog_tex: texture_2d<f32>;
+@group(1) @binding(32) var dog_nrm: texture_2d<f32>; // object-space normals baked from the full 700k-triangle scan
+// 16 B vertex: u16 xyz (bbox-relative) + u16 rig (bone << 12 | weight), snorm8 normal, unorm16 uv
+struct DIn { @location(0) q: vec4<u32>, @location(1) n: vec4<f32>, @location(2) uv: vec2<f32> };
+struct DOut {
+  @builtin(position) pos: vec4<f32>, @location(0) w: vec3<f32>, @location(1) n: vec3<f32>, @location(2) uv: vec2<f32>,
+  @location(3) ly: f32, @location(4) rx: vec3<f32>, @location(5) ry: vec3<f32>, @location(6) h: f32,
+};
+fn rz(v: vec3<f32>, a: f32) -> vec3<f32> { let c = cos(a); let s = sin(a); return vec3(v.x * c - v.y * s, v.x * s + v.y * c, v.z); }
+fn ry(v: vec3<f32>, a: f32) -> vec3<f32> { let c = cos(a); let s = sin(a); return vec3(v.x * c + v.z * s, v.y, v.z * c - v.x * s); }
+struct Skin { p: vec3<f32>, n: vec3<f32>, rx: vec3<f32>, ry: vec3<f32> };
+/// Rigid rotations about the joints, each scaled by the vertex weight so joints bend smoothly. The same rotation
+/// is applied to the local x/y axes, so the fragment shader can turn the object-space normal map with the bone.
+/// Bones: 0 body, 1-4 legs (swing about the side axis), 7-10 the same legs below the wrist/hock (that joint first,
+/// then the whole leg), 5 tail (droop, then a wag that travels down the tail), 6 head (pitch, then turn).
+fn dog_local(v: DIn) -> Skin {
+  var o = Skin(dog.q[0].xyz + vec3<f32>(v.q.xyz) / 65535.0 * dog.q[1].xyz, v.n.xyz, vec3(1.0, 0.0, 0.0), vec3(0.0, 1.0, 0.0));
+  let bone = v.q.w >> 12u;
+  let w = f32(v.q.w & 4095u) / 4095.0;
+  if bone >= 7u {
+    let k = dog.piv[bone - 1u]; // wrist / hock (piv 6..9)
+    let a = k.w * w;
+    o = Skin(k.xyz + rz(o.p - k.xyz, a), rz(o.n, a), rz(o.rx, a), rz(o.ry, a));
+  }
+  if (bone >= 1u && bone <= 4u) || bone >= 7u {
+    let h = dog.piv[(bone - 1u) % 6u];
+    let a = h.w * select(w, 1.0, bone >= 7u);
+    o = Skin(h.xyz + rz(o.p - h.xyz, a), rz(o.n, a), rz(o.rx, a), rz(o.ry, a));
+  } else if bone == 5u {
+    let t = dog.piv[4];
+    let d = dog.misc.x * w;
+    let a = t.w * w * sin(dog.misc.w - w * 2.2); // the tip lags the root: a wave, not a stiff stick
+    o = Skin(t.xyz + ry(rz(o.p - t.xyz, d), a), ry(rz(o.n, d), a), ry(rz(o.rx, d), a), ry(rz(o.ry, d), a));
+  } else if bone == 6u {
+    let k = dog.piv[5];
+    let a = k.w * w; let b = dog.misc.y * w;
+    o = Skin(k.xyz + ry(rz(o.p - k.xyz, a), b), ry(rz(o.n, a), b), ry(rz(o.rx, a), b), ry(rz(o.ry, a), b));
+  }
+  o.p.y += dog.misc.z;
+  return o;
+}
+fn dog_out(s: Skin, uv: vec2<f32>, h: f32) -> DOut {
+  let n = normalize((dog.m * vec4(s.n, 0.0)).xyz);
+  // fur shells: pushed out along the normal, combed down a little toward the tips
+  let wp = (dog.m * vec4(s.p, 1.0)).xyz + (n * h - vec3(0.0, h * h * 0.5, 0.0)) * dog.fur.x;
+  return DOut(u.vp * vec4(wp, 1.0), wp, n, uv, s.p.y, (dog.m * vec4(s.rx, 0.0)).xyz, (dog.m * vec4(s.ry, 0.0)).xyz, h);
+}
+@vertex fn vs_dog(v: DIn) -> DOut { return dog_out(dog_local(v), v.uv, 0.0); }
+@vertex fn vs_dog_fur(v: DIn, @builtin(instance_index) i: u32) -> DOut { return dog_out(dog_local(v), v.uv, (f32(i) + 1.0) / dog.fur.y); }
+fn dog_albedo(uv: vec2<f32>, ly: f32) -> vec3<f32> {
+  var c = min(textureSample(dog_tex, samp, uv).rgb * dog.tint.rgb, vec3(1.0));
+  return mix(c, vec3(0.2, 0.14, 0.08), dog.tint.w * 0.7 * smoothstep(0.4, 0.05, ly)); // mud climbs from the paws
+}
+fn dog_normal(in: DOut) -> vec3<f32> {
+  let t = textureSample(dog_nrm, samp, in.uv).xyz * 2.0 - 1.0;
+  let rx = normalize(in.rx); let ry = normalize(in.ry);
+  return normalize(t.x * rx + t.y * ry + t.z * cross(rx, ry));
+}
+@fragment fn fs_dog(in: DOut) -> FOut {
+  return shade_mesh(MOut(in.pos, in.w, dog_normal(in), vec4(dog_albedo(in.uv, in.ly), 15.0)));
+}
+/// One fur shell: strands are cells of a fine grid in atlas space; each strand thins toward its tip, so the outer
+/// shells keep fewer, finer fragments. No fur on the eyes, nose, lips and tongue (dark or pink in the albedo).
+@fragment fn fs_dog_fur(in: DOut) -> FOut {
+  let alb = dog_albedo(in.uv, in.ly);
+  let raw = textureSample(dog_tex, samp, in.uv).rgb;
+  let furry = smoothstep(0.2, 0.34, luma(raw)) * (1.0 - smoothstep(-0.02, 0.06, raw.b - raw.g * 0.8));
+  let g = in.uv * 2600.0; // strands well under a pixel at play distance: TAA resolves them into soft fuzz
+  let r = hash2(floor(g));
+  let f = fract(g) - 0.5 + (hash22(floor(g) + 3.1) - 0.5) * 0.3;
+  if length(f) > 0.5 * (1.0 - in.h) * furry * (0.5 + r) || r < 0.12 { discard; }
+  let c = alb * mix(0.85, 1.0, in.h); // roots barely darker: face-on the coat stays clean, the fuzz shows at the silhouette
+  return shade_mesh(MOut(in.pos, in.w, dog_normal(in), vec4(c, 15.0)));
+}
+@vertex fn vs_shadow_dog(v: DIn) -> @builtin(position) vec4<f32> {
+  return cascade.vp * dog.m * vec4(dog_local(v).p, 1.0);
 }
 
 // ---------- shadow map generation ----------
