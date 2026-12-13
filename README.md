@@ -4,6 +4,17 @@ A first-person home-upkeep sim that runs in the browser: pressure washing, mowin
 gardening, a dog, real local weather, and a story buried in a 2-acre lot. Written in Rust, compiled to
 WebAssembly, rendered with WebGPU.
 
+# Work in Progress:
+- [ ] Optimize the grass to be more realistic
+- [ ] The phone needs to be fixed , apps are a mess themselves
+- [ ] Optimize the behaviour of the dog (bathe it, it gets dirty, you can throw a ball, it rests under the tree, chasing butterfly, give it food etc. )
+- [ ] Trees need to be updated with new models.
+- [ ] Create a proper Loading screen 
+- [ ] Fix green House Cabbage patch 
+- [ ] Fix soil digging mechanics , yard problems 
+- [ ] Fix weather , Solar eclipse like sun
+- [ ] When playing for the first time the player should get walkthoughs , and tips to understand how to play
+
 ## What you need
 
 | Tool | Version | Why |

@@ -100,7 +100,7 @@ impl Dog {
 
 impl Dog {
     pub fn new(name: &str, breed: u8) -> Self {
-        Dog { name: name.into(), breed: breed.min(5), x: 22.0, z: 14.0, energy: 1.0, bond: 0.4, walked_day: -1, ..Default::default() }
+        Dog { name: name.into(), breed: breed.min(5), x: 15.0, z: 15.5, energy: 1.0, bond: 0.4, walked_day: -1, ..Default::default() }
     }
     /// Utility AI: score each behaviour from needs, time, weather and the player, pick the best, then move.
     /// Returns world effects: (urine spot, dig hole, bark, sniff hint).
@@ -128,7 +128,17 @@ impl Dog {
             self.state = best.0;
             self.state_t = 6.0 + rng() * 14.0;
             self.target = match self.state {
-                1 => (20.0 + rng() * 110.0, 2.0 + rng() * 55.0),
+                1 => {
+                    // anywhere on the lot outside the buildings
+                    let mut t = (20.0 + rng() * 110.0, 2.0 + rng() * 55.0);
+                    for _ in 0..8 {
+                        if !indoors(Vec2::new(t.0, t.1)) {
+                            break;
+                        }
+                        t = (20.0 + rng() * 110.0, 2.0 + rng() * 55.0);
+                    }
+                    t
+                }
                 3 => (62.0 + rng() * 2.0, 45.0 + rng() * 2.0), // under the oak
                 7 => (crate::game::BOWLS.x, crate::game::BOWLS.y), // water bowl by the rear bay
                 6 => (79.5 + (rng() * 4.0).floor() * 3.0, 5.0 + rng() * 8.0),
@@ -156,6 +166,10 @@ impl Dog {
         if to.length() > 0.3 && speed > 0.0 {
             v = speed;
             let step = to.normalize() * (speed * dt).min(to.length());
+            // walls: slide along them instead of walking through (any step goes if already inside, to get out)
+            // ponytail: no path planning, a dog cornered in the house's L re-plans on its next state change
+            let free = |d: Vec2| indoors(me) || !indoors(me + d);
+            let step = [step, step.perp(), -step.perp()].into_iter().find(|d| free(*d)).unwrap_or(Vec2::ZERO);
             self.x += step.x;
             self.z += step.y;
             let want = step.y.atan2(step.x);
@@ -201,6 +215,10 @@ impl Dog {
     pub fn mood(&self) -> &'static str {
         if self.hunger > 0.7 { "hungry" } else if self.thirst > 0.7 { "thirsty" } else if self.dirt > 0.6 { "muddy" } else if self.bond > 0.7 { "devoted" } else { "content" }
     }
+}
+/// Inside a building footprint (house, shed, greenhouse, compost): the dog keeps out.
+fn indoors(p: Vec2) -> bool {
+    crate::sim::kind_at(p.x, p.y) == crate::sim::BUILT
 }
 #[derive(Default, Debug)]
 pub struct DogFx {
@@ -392,9 +410,13 @@ mod tests {
             (s >> 40) as f32 / 16_777_216.0
         };
         let mut marks = 0;
-        for _ in 0..20_000 {
-            let fx = d.tick(0.1, Vec2::new(40.0, 30.0), false, false, false, None, &mut rng);
+        assert!(!indoors(Vec2::new(d.x, d.z)), "a new dog starts outside the house");
+        for i in 0..20_000 {
+            // the owner walks between the front lawn and the back garden, so the dog has to get round the house
+            let player = if (i / 3000) % 2 == 0 { Vec2::new(12.0, 16.0) } else { Vec2::new(44.0, 26.0) };
+            let fx = d.tick(0.1, player, false, false, false, None, &mut rng);
             marks += fx.urine.is_some() as u32;
+            assert!(!indoors(Vec2::new(d.x, d.z)), "the dog walked into a building at ({}, {})", d.x, d.z);
         }
         assert!(marks > 0, "the dog marks the lawn now and then");
         assert!(d.x > 0.0 && d.x < 135.0 && d.z > 0.0 && d.z < 60.0);
