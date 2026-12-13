@@ -258,11 +258,13 @@ impl Garden {
         }
         g.beds.push(Bed { name: "Greenhouse bench (north)".into(), x0: 62.5, z0: 10.8, x1: 75.5, z1: 12.4, inside: true, moist: 0.4, n: 0.5, om: 0.5, ph: 6.5, ..Default::default() });
         g.beds.push(Bed { name: "Greenhouse bench (south)".into(), x0: 62.5, z0: 3.6, x1: 75.5, z1: 5.2, inside: true, moist: 0.4, n: 0.5, om: 0.5, ph: 6.5, ..Default::default() });
-        g.beds.push(Bed { name: "Front border".into(), x0: 18.6, z0: 12.2, x1: 19.9, z1: 31.8, moist: 0.5, n: 0.5, om: 0.4, weeds: 0.3, ph: 6.8, ..Default::default() });
+        g.beds.push(Bed { name: "Front border".into(), x0: 18.6, z0: 12.2, x1: 19.95, z1: 17.6, moist: 0.5, n: 0.5, om: 0.4, weeds: 0.3, ph: 6.8, ..Default::default() });
+        g.beds.push(Bed { name: "Porch border".into(), x0: 20.25, z0: 19.75, x1: 21.65, z1: 24.35, moist: 0.5, n: 0.5, om: 0.4, weeds: 0.3, ph: 6.8, ..Default::default() });
         g.beds.push(Bed { name: "Old rose bed".into(), x0: 44.0, z0: 30.0, x1: 50.0, z1: 32.0, moist: 0.5, n: 0.4, om: 0.3, weeds: 0.9, ph: 6.4, ..Default::default() });
         // the existing border flowers and a little veg left by the last owner
         for (k, sp) in ["Lavender", "Peony", "Echinacea", "Hosta", "Delphinium", "Lavender", "Peony", "Echinacea"].iter().enumerate() {
-            g.plant(species_by_name(sp).unwrap(), 6, Vec2::new(19.25, 13.5 + k as f32 * 2.3), 600.0, 2025);
+            let at = if k < 4 { Vec2::new(19.25, 12.8 + k as f32 * 1.4) } else { Vec2::new(20.95, 20.3 + (k - 4) as f32 * 1.3) };
+            g.plant(species_by_name(sp).unwrap(), 6, at, 600.0, 2025);
         }
         g.plant(species_by_name("Mint").unwrap(), 3, Vec2::new(88.7, 5.0), 400.0, 2025);
         g.plant(species_by_name("Strawberry").unwrap(), 2, Vec2::new(85.7, 6.0), 500.0, 2025);

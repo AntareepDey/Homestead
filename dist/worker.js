@@ -69,8 +69,14 @@ function loadDog() {
   dogAssets ??= Promise.all([fetch(new URL("./assets/dog.bin", import.meta.url)).then((r) => r.arrayBuffer()), rgba("./assets/dog_albedo.jpg"), rgba("./assets/dog_normal.jpg")]).then(([bin, a, n]) => ({ bin: new Uint8Array(bin), albedo: a.px, normal: n.px, size: a.size })).catch((e) => (console.error("dog assets:", e), null));
   return dogAssets;
 }
+var houseAssets = null;
+function loadHouse() {
+  houseAssets ??= Promise.all([fetch(new URL("./assets/house.bin", import.meta.url)).then((r) => r.arrayBuffer()), rgba("./assets/house_albedo.jpg"), rgba("./assets/house_normal.jpg")]).then(([bin, a, n]) => ({ bin: new Uint8Array(bin), albedo: a.px, normal: n.px, size: a.size })).catch((e) => (console.error("house assets:", e), null));
+  return houseAssets;
+}
 async function boot(mt) {
   loadDog();
+  loadHouse();
   const base = mt ? "./pkg-mt/" : "./pkg/";
   progress(0.02, "Downloading the engine");
   const r = await fetch(new URL(base + "homestead_bg.wasm", import.meta.url));
@@ -104,6 +110,10 @@ async function start(save, opts, elapsed, s) {
     game = null;
   }
   game = await mod.Game.create(canvas, save ?? undefined, opts, progress);
+  progress(0.88, "Building the house");
+  const house = await loadHouse();
+  if (house)
+    game.set_house_assets(house.bin, house.albedo, house.normal, house.size);
   progress(0.9, "Fetching the dog");
   const dog = await loadDog();
   if (dog)

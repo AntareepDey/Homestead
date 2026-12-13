@@ -130,7 +130,7 @@ impl Dog {
             self.target = match self.state {
                 1 => (20.0 + rng() * 110.0, 2.0 + rng() * 55.0),
                 3 => (62.0 + rng() * 2.0, 45.0 + rng() * 2.0), // under the oak
-                7 => (33.6, 31.0),                            // water bowl by the back door
+                7 => (crate::game::BOWLS.x, crate::game::BOWLS.y), // water bowl by the rear bay
                 6 => (79.5 + (rng() * 4.0).floor() * 3.0, 5.0 + rng() * 8.0),
                 8 => story_spot.map_or((self.x, self.z), |s| (s.x, s.y)),
                 _ => (self.x, self.z),
@@ -282,7 +282,7 @@ pub const PROJECTS: &[(&str, &str, &[(&str, &str, &[(&str, f32)], f32, f32)])] =
     ("glasshouse", "Rebuild the 1920s glasshouse", &[("Clear and expose the old footings", "spade", &[], 60.0, 0.0), ("New sill walls", "spade", &[("concrete", 10.0)], 50.0, 2.0), ("Timber frame", "hands", &[("lumber", 6.0)], 70.0, 0.0), ("Glaze it", "hands", &[("glass_pane", 12.0)], 60.0, 0.0)]),
 ];
 /// Refinishing jobs: (id, name, surface index, material, needs dry days to cure).
-pub const REFINISH: &[(&str, &str, usize, &str, f32)] = &[("seal", "Driveway sealcoat", 0, "sealcoat", 1.5), ("stain_deck", "Deck stain", 14, "stain", 1.0), ("stain_fence", "Fence stain", 15, "stain", 1.0), ("paint_door", "Garage door repaint", 2, "paint", 1.0)];
+pub const REFINISH: &[(&str, &str, usize, &str, f32)] = &[("seal", "Driveway sealcoat", 0, "sealcoat", 1.5), ("stain_fence", "Fence stain", 14, "stain", 1.0), ("paint_door", "Garage door repaint", 2, "paint", 1.0)];
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
 pub struct Refinish {
     pub id: String,
@@ -315,7 +315,7 @@ impl Life {
     pub fn new() -> Self {
         let l = |id: &str, name: &str, x: f32, z: f32, h: f32, life: f32| Light { id: id.into(), name: name.into(), x, z, h, hours: 0.0, life, led: false, broken: false, timer_drift: 0.0 };
         Life {
-            lights: vec![l("porch", "Porch light", 19.8, 21.75, 2.3, 1000.0), l("flood", "Garage floodlight", 19.8, 8.0, 2.6, 2000.0), l("porch", "Back door light", 34.1, 24.0, 2.3, 1000.0)],
+            lights: vec![l("porch", "Porch light", 21.8, 21.0, 2.6, 1000.0), l("flood", "Garage floodlight", 19.9, 8.0, 2.7, 2000.0), l("porch", "Back door light", 39.0, 13.0, 2.7, 1000.0)],
             ..Default::default()
         }
     }

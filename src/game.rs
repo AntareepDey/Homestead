@@ -21,17 +21,17 @@ pub const T_SEEDS: u8 = 12;
 pub const T_HEDGE: u8 = 13;
 pub const T_SAW: u8 = 14;
 
-pub const BENCH: Vec2 = Vec2::new(30.6, 8.0);
-pub const PANEL: Vec2 = Vec2::new(30.6, 5.5);
-pub const FRIDGE: Vec2 = Vec2::new(34.4, 24.0);
-pub const BOWLS: Vec2 = Vec2::new(34.4, 30.5);
+pub const BENCH: Vec2 = Vec2::new(28.4, 5.6); // behind the garage, in the lee of the main house
+pub const PANEL: Vec2 = Vec2::new(26.4, 3.5); // under the carport, by the garage side door
+pub const FRIDGE: Vec2 = Vec2::new(39.6, 12.9); // the back door, across the back porch
+pub const BOWLS: Vec2 = Vec2::new(38.4, 21.6); // beside the rear bay
 pub const RUTH: Vec2 = Vec2::new(0.8, 40.0);
 pub const SHED_DOOR: Vec2 = Vec2::new(94.5, 6.0);
 pub const GH_DOOR: Vec2 = Vec2::new(61.6, 8.0);
 pub const STAND: Vec2 = Vec2::new(1.0, 5.0);
 pub const DROP: Vec2 = Vec2::new(6.0, 5.0); // deliveries on the driveway
 pub const WOODPILE: Vec2 = Vec2::new(93.0, 14.0);
-pub const PORCH: Vec2 = Vec2::new(36.0, 24.0);
+pub const PORCH: Vec2 = Vec2::new(40.4, 18.8); // the foot of the back porch steps, on the patio
 pub const ROBOT_DOCK: Vec2 = Vec2::new(44.6, 30.5);
 
 /// Everything the newer systems keep, saved as JSON (fields default, so later additions never break old saves).
@@ -1127,9 +1127,9 @@ impl World {
         }
         let (x, z) = match kind {
             "glasshouse" => (58.0, 27.5),
-            "deck" => (45.5, 24.0),
-            "pergola" => (37.0, 24.0),
-            "pad" => (31.5, 9.0),
+            "deck" => (40.5, 27.0),
+            "pergola" => (42.5, 15.0),
+            "pad" => (31.0, 3.2),
             _ => (self.pos.x, self.pos.z),
         };
         if kind == "glasshouse" && !self.x.story.has(4) && !self.x.story.has(17) {

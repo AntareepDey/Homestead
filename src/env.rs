@@ -17,10 +17,10 @@ pub fn buried_at(x: f32, z: f32) -> u8 {
     if on_edge || ribs {
         b |= B_FOOTING;
     }
-    // old path from the back door toward the orchard, under the lawn
-    let t = ((x - 34.0) / 70.0).clamp(0.0, 1.0);
-    let pz = 22.0 + 20.0 * t * t;
-    if x > 34.0 && x < 104.0 && (z - pz).abs() < 0.6 {
+    // old path from the back door toward the orchard, under the patio and the lawn
+    let t = ((x - 39.2) / 64.8).clamp(0.0, 1.0);
+    let pz = 13.0 + 29.0 * t * t;
+    if x > 39.2 && x < 104.0 && (z - pz).abs() < 0.6 {
         b |= B_PATH;
     }
     b

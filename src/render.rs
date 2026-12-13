@@ -187,6 +187,46 @@ struct Targets {
     g_final: [wgpu::BindGroup; 2],
 }
 
+/// The house (tools/housebake): one quantized mesh, LOD0 indices grouped by washable wall (each group binds its
+/// surface's grime), LOD1 for the shadow cascades, and two tiling-material texture arrays.
+struct HouseGpu {
+    vb: wgpu::Buffer,
+    ib: wgpu::Buffer,
+    groups: Vec<(Option<usize>, std::ops::Range<u32>)>,
+    lod1: std::ops::Range<u32>,
+    g: wgpu::BindGroup,
+}
+/// Bounding sphere of the house for culling (game space, matches the bake's placement).
+const HOUSE_C: Vec3 = Vec3::new(29.6, 5.0, 12.85);
+const HOUSE_R: f32 = 17.5;
+/// Quantization box of house.bin positions (tools/housebake QMIN/QEXT, scene.wgsl HOUSE_MIN/HOUSE_EXT).
+const HOUSE_MIN: Vec3 = Vec3::new(18.0, -0.5, -1.0);
+const HOUSE_EXT: Vec3 = Vec3::new(24.0, 13.0, 28.0);
+
+/// RGBA8 image (`layers` square layers stacked vertically) plus its box-filtered mip chain, layer-major.
+fn mip_chain(data: &[u8], size: u32, layers: u32) -> Vec<u8> {
+    let mut all = Vec::with_capacity(data.len() * 4 / 3 + 64);
+    for layer in data.chunks_exact((size * size * 4) as usize).take(layers as usize) {
+        all.extend_from_slice(layer);
+        let (mut lvl, mut w) = (layer.to_vec(), size as usize);
+        while w > 1 {
+            let h = w / 2;
+            let mut next = vec![0u8; h * h * 4];
+            for y in 0..h {
+                for x in 0..h {
+                    for c in 0..4 {
+                        let at = |dx: usize, dy: usize| lvl[((y * 2 + dy) * w + x * 2 + dx) * 4 + c] as u32;
+                        next[(y * h + x) * 4 + c] = ((at(0, 0) + at(1, 0) + at(0, 1) + at(1, 1) + 2) / 4) as u8;
+                    }
+                }
+            }
+            all.extend(&next);
+            (lvl, w) = (next, h);
+        }
+    }
+    all
+}
+
 struct DogGpu {
     vb: wgpu::Buffer,
     ib: wgpu::Buffer,
@@ -210,7 +250,7 @@ pub struct Gpu {
     queue: wgpu::Queue,
     config: wgpu::SurfaceConfiguration,
     pub quality: u32,
-    /// Dev: bit mask of passes to skip (profiling). 1 grass, 2 shadows, 4 leaves, 8 static meshes, 16 ao, 32 composite, 64 bloom, 128 taa, 256 cull, 512 sky
+    /// Dev: bit mask of passes to skip (profiling). 1 grass, 2 shadows, 4 leaves, 8 static meshes, 16 ao, 32 composite, 64 bloom, 128 taa, 256 cull, 512 sky, 1024 house
     pub skip: u32,
     frame: u64,
     /// GPU timestamp profiler (when the adapter exposes timestamp-query)
@@ -264,6 +304,14 @@ pub struct Gpu {
     p_dog: wgpu::RenderPipeline,
     p_dog_fur: wgpu::RenderPipeline,
     p_sh_dog: wgpu::RenderPipeline,
+    /// the house model, once the worker has fetched its assets
+    house: Option<HouseGpu>,
+    bgl_house: wgpu::BindGroupLayout,
+    p_house: wgpu::RenderPipeline,
+    p_sh_house: wgpu::RenderPipeline,
+    p_nz_house: wgpu::RenderPipeline,
+    /// surface bind group for house faces that are not on a washable wall (S.size = 0: no grime)
+    g_nosurf: wgpu::BindGroup,
     sampler: wgpu::Sampler,
     g_scene: wgpu::BindGroup,
     g_atmo: wgpu::BindGroup,
@@ -476,6 +524,7 @@ impl Gpu {
         let bgl_sv = mk_bgl(&[ent(0, f, ub()), ent(3, f, sb(true))]);
         let bgl_dog = mk_bgl(&[ent(30, vf, ub()), ent(31, f, txf()), ent(32, f, txf())]);
         let bgl_surf = mk_bgl(&[ent(15, vf, ub()), ent(16, f, txf()), ent(17, f, tx(Ts::Float { filterable: false }, Td::D2, false)), ent(25, f, txf())]);
+        let bgl_house = mk_bgl(&[ent(33, f, tx(Ts::Float { filterable: true }, Td::D2Array, false)), ent(34, f, tx(Ts::Float { filterable: true }, Td::D2Array, false)), ent(35, f, samp_f())]);
         let layouts = Layouts {
             comp: mk_bgl(&[ent(6, f, txf()), ent(7, f, tx(Ts::Float { filterable: false }, Td::D2, false)), ent(8, f, tx(Ts::Depth, Td::D2, false)), ent(18, f, tx(Ts::Float { filterable: false }, Td::D2, false)), ent(19, f, txf())]),
             aol: mk_bgl(&[ent(7, f, tx(Ts::Float { filterable: false }, Td::D2, false)), ent(8, f, tx(Ts::Depth, Td::D2, false))]),
@@ -499,13 +548,13 @@ impl Gpu {
             step_mode: wgpu::VertexStepMode::Vertex,
             attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x3, 3 => Float32x2, 4 => Float32x3],
         };
-        let rp = |d: Pd| {
+        let rp_c = |d: Pd, cull: Option<wgpu::Face>| {
             let vbs = [d.vb];
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(d.vs),
                 layout: Some(d.layout),
                 vertex: wgpu::VertexState { module: d.m, entry_point: Some(d.vs), compilation_options: Default::default(), buffers: if vbs[0].is_some() { &vbs } else { &[] } },
-                primitive: wgpu::PrimitiveState { topology: if d.strip { wgpu::PrimitiveTopology::TriangleStrip } else { wgpu::PrimitiveTopology::TriangleList }, cull_mode: None, ..Default::default() },
+                primitive: wgpu::PrimitiveState { topology: if d.strip { wgpu::PrimitiveTopology::TriangleStrip } else { wgpu::PrimitiveTopology::TriangleList }, cull_mode: cull, ..Default::default() },
                 depth_stencil: d.depth.map(|(write, cmp, bias)| wgpu::DepthStencilState {
                     format: DEPTH,
                     depth_write_enabled: Some(write),
@@ -519,6 +568,7 @@ impl Gpu {
                 cache: None,
             })
         };
+        let rp = |d: Pd| rp_c(d, None);
         let cp = |m: &wgpu::ShaderModule, e: &str, layout: &wgpu::PipelineLayout| {
             device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: Some(e), layout: Some(layout), module: m, entry_point: Some(e), compilation_options: Default::default(), cache: None })
         };
@@ -570,6 +620,15 @@ impl Gpu {
         let p_dog = rp(Pd { m: &sm, vs: "vs_dog", fs: Some("fs_dog"), layout: &lay(&[&bgl_scene, &bgl_dog]), vb: Some(v_dog.clone()), strip: false, targets: main_t(), depth: msd, samples: MSAA, a2c: false });
         let p_dog_fur = rp(Pd { m: &sm, vs: "vs_dog_fur", fs: Some("fs_dog_fur"), layout: &lay(&[&bgl_scene, &bgl_dog]), vb: Some(v_dog.clone()), strip: false, targets: main_t(), depth: msd, samples: MSAA, a2c: false });
         let p_sh_dog = rp(Pd { m: &sm, vs: "vs_shadow_dog", fs: None, layout: &lay(&[&bgl_sg, &bgl_dog]), vb: Some(v_dog), strip: false, targets: vec![], depth: sh_d, samples: 1, a2c: false });
+        let v_house = wgpu::VertexBufferLayout {
+            array_stride: 20,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &wgpu::vertex_attr_array![0 => Uint16x4, 1 => Snorm8x4, 2 => Float32x2],
+        };
+        let back = Some(wgpu::Face::Back);
+        let p_house = rp_c(Pd { m: &sm, vs: "vs_house", fs: Some("fs_house"), layout: &lay(&[&bgl_scene, &bgl_surf, &bgl_house]), vb: Some(v_house.clone()), strip: false, targets: main_t(), depth: msd, samples: MSAA, a2c: false }, back);
+        let v_house_pos = wgpu::VertexBufferLayout { array_stride: 20, step_mode: wgpu::VertexStepMode::Vertex, attributes: &wgpu::vertex_attr_array![0 => Uint16x4] };
+        let p_sh_house = rp(Pd { m: &sm, vs: "vs_shadow_house", fs: None, layout: &l_sg, vb: Some(v_house_pos), strip: false, targets: vec![], depth: sh_d, samples: 1, a2c: false });
         let p_sh_mesh = rp(Pd { m: &sm, vs: "vs_shadow_mesh", fs: None, layout: &l_sg, vb: Some(v_mesh.clone()), strip: false, targets: vec![], depth: sh_d, samples: 1, a2c: false });
         let p_sh_leaf = rp(Pd { m: &sm, vs: "vs_shadow_leaf", fs: Some("fs_shadow_leaf"), layout: &l_sg, vb: Some(v_leaf.clone()), strip: false, targets: vec![], depth: sh_d, samples: 1, a2c: false });
         let p_sh_grass = rp(Pd { m: &sm, vs: "vs_grass_shadow", fs: None, layout: &l_sg_grass, vb: None, strip: true, targets: vec![], depth: sh_d, samples: 1, a2c: false });
@@ -589,6 +648,7 @@ impl Gpu {
         let nz_t = || vec![ct(wgpu::TextureFormat::Rgba32Float, None)];
         let p_nz_surf = rp(Pd { m: &sm, vs: "vs_surf", fs: Some("fs_nz_surf"), layout: &l_surf, vb: None, strip: false, targets: nz_t(), depth: msd, samples: 1, a2c: false });
         let p_nz_mesh = rp(Pd { m: &sm, vs: "vs_mesh", fs: Some("fs_nz_mesh"), layout: &l_scene, vb: Some(v_mesh.clone()), strip: false, targets: nz_t(), depth: msd, samples: 1, a2c: false });
+        let p_nz_house = rp_c(Pd { m: &sm, vs: "vs_house", fs: Some("fs_nz_house"), layout: &l_surf, vb: Some(v_house), strip: false, targets: nz_t(), depth: msd, samples: 1, a2c: false }, back);
         let p_nz_ground = rp(Pd { m: &sm, vs: "vs_ground", fs: Some("fs_nz_ground"), layout: &l_scene, vb: None, strip: false, targets: nz_t(), depth: msd, samples: 1, a2c: false });
         let p_cull = cp(&sm, "cs_grass", &lay(&[&bgl_cull0, &bgl_cull1]));
         let p_sh = cp(&sm, "cs_sh", &lay(&[&bgl_shc]));
@@ -662,6 +722,8 @@ impl Gpu {
                 (g, a, wt, bg)
             })
             .collect();
+        let no_s = device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("no surface"), contents: &[0u8; 80], usage: wgpu::BufferUsages::UNIFORM });
+        let g_nosurf = mk_bg(&bgl_surf, &[bge(15, no_s.as_entire_binding()), bge(16, R::TextureView(&tv(&surfs[0].0))), bge(17, R::TextureView(&tv(&surfs[0].1))), bge(25, R::TextureView(&tv(&surfs[0].2)))]);
         let snow_tex = tex2d(&device, TW as u32, TH as u32, wgpu::TextureFormat::R8Unorm, tb | wgpu::TextureUsages::COPY_DST, 1, 1, 1);
         let leaf_tex = tex2d(&device, TW as u32, TH as u32, wgpu::TextureFormat::R8Unorm, tb | wgpu::TextureUsages::COPY_DST, 1, 1, 1);
         let (car_g, car_a, car_w) = (tv(&surfs[SI_CAR].0), tv(&surfs[SI_CAR].1), tv(&surfs[SI_CAR].2));
@@ -777,6 +839,12 @@ impl Gpu {
             p_dog,
             p_dog_fur,
             p_sh_dog,
+            house: None,
+            bgl_house,
+            p_house,
+            p_sh_house,
+            p_nz_house,
+            g_nosurf,
             sampler,
             g_scene,
             g_atmo,
@@ -972,22 +1040,7 @@ impl Gpu {
         let tex = |data: &[u8], label| {
             // box-filtered mip chain so the coat doesn't shimmer at a distance
             let mips = size.ilog2() + 1;
-            let mut all = data.to_vec();
-            let (mut lvl, mut w) = (data.to_vec(), size as usize);
-            while w > 1 {
-                let h = w / 2;
-                let mut next = vec![0u8; h * h * 4];
-                for y in 0..h {
-                    for x in 0..h {
-                        for c in 0..4 {
-                            let at = |dx: usize, dy: usize| lvl[((y * 2 + dy) * w + x * 2 + dx) * 4 + c] as u32;
-                            next[(y * h + x) * 4 + c] = ((at(0, 0) + at(1, 0) + at(0, 1) + at(1, 1) + 2) / 4) as u8;
-                        }
-                    }
-                }
-                all.extend(&next);
-                (lvl, w) = (next, h);
-            }
+            let all = mip_chain(data, size, 1);
             let t = self.device.create_texture_with_data(
                 &self.queue,
                 &wgpu::TextureDescriptor { label: Some(label), size: wgpu::Extent3d { width: size, height: size, depth_or_array_layers: 1 }, mip_level_count: mips, sample_count: 1, dimension: wgpu::TextureDimension::D2, format: wgpu::TextureFormat::Rgba8Unorm, usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST, view_formats: &[], texture_binding_view_dimension: None },
@@ -1003,6 +1056,82 @@ impl Gpu {
             entries: &[bge(30, self.dog_ub.as_entire_binding()), bge(31, wgpu::BindingResource::TextureView(&ta)), bge(32, wgpu::BindingResource::TextureView(&tn))],
         });
         self.dog = Some(DogGpu { vb, ib, lods: [0..ni0 as u32, n0..n0 + ni1 as u32], g });
+    }
+    /// The house's assets, fetched by the worker: house.bin (tools/housebake) and the two texture atlases
+    /// (`size`-square RGBA8 layers stacked vertically: albedo, and normal xy + roughness).
+    pub fn set_house_assets(&mut self, bin: &[u8], albedo: &[u8], normal: &[u8], size: u32) {
+        let rd = |o: usize| u32::from_le_bytes(bin[o..o + 4].try_into().unwrap()) as usize;
+        let (nv, ni0, ni1, isz) = (rd(0), rd(4), rd(8), rd(12));
+        let verts = &bin[16..16 + nv * 20];
+        let ib = &bin[16 + nv * 20..];
+        let read = |k: usize| if isz == 4 { u32::from_le_bytes(ib[k * 4..k * 4 + 4].try_into().unwrap()) } else { u16::from_le_bytes(ib[k * 2..k * 2 + 2].try_into().unwrap()) as u32 };
+        let lod1_at = if isz == 2 { ni0.next_multiple_of(2) } else { ni0 }; // u16 lists are padded to 4 B
+        let pos = |i: u32| {
+            let q = &verts[i as usize * 20..];
+            let u = |k: usize| u16::from_le_bytes([q[k * 2], q[k * 2 + 1]]) as f32 / 65535.0;
+            HOUSE_MIN + Vec3::new(u(0), u(1), u(2)) * HOUSE_EXT
+        };
+        // LOD0 grouped by the washable wall each face lies on (None: trim, roofs, porches, interior)
+        let mut buckets: Vec<Vec<u32>> = vec![vec![]; 1 + crate::wash::HOUSE_SURFS.len()];
+        for t in (0..ni0).step_by(3) {
+            let [a, b, c] = [read(t), read(t + 1), read(t + 2)];
+            let [pa, pb, pc] = [pos(a), pos(b), pos(c)];
+            let n = (pb - pa).cross(pc - pa).normalize_or_zero();
+            let k = crate::wash::house_surf((pa + pb + pc) / 3.0, n).map_or(0, |si| 1 + crate::wash::HOUSE_SURFS.iter().position(|h| h.0 == si).unwrap());
+            buckets[k].extend([a, b, c]);
+        }
+        let mut all: Vec<u32> = Vec::with_capacity(ni0 + ni1);
+        let mut groups = vec![];
+        for (k, b) in buckets.iter().enumerate().filter(|(_, b)| !b.is_empty()) {
+            let s = all.len() as u32;
+            all.extend(b);
+            groups.push((k.checked_sub(1).map(|j| crate::wash::HOUSE_SURFS[j].0), s..all.len() as u32));
+        }
+        let lod1 = all.len() as u32..(all.len() + ni1) as u32;
+        all.extend((lod1_at..lod1_at + ni1).map(read));
+        let vb = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("house"), contents: verts, usage: wgpu::BufferUsages::VERTEX });
+        let ib = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("house idx"), contents: bytemuck::cast_slice(&all), usage: wgpu::BufferUsages::INDEX });
+        let layers = (albedo.len() / (size * size * 4) as usize) as u32;
+        let tex = |data: &[u8], format, label| {
+            let t = self.device.create_texture_with_data(
+                &self.queue,
+                &wgpu::TextureDescriptor { label: Some(label), size: wgpu::Extent3d { width: size, height: size, depth_or_array_layers: layers }, mip_level_count: size.ilog2() + 1, sample_count: 1, dimension: wgpu::TextureDimension::D2, format, usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST, view_formats: &[], texture_binding_view_dimension: None },
+                wgpu::util::TextureDataOrder::LayerMajor,
+                &mip_chain(data, size, layers),
+            );
+            t.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() })
+        };
+        let (ta, tn) = (tex(albedo, wgpu::TextureFormat::Rgba8Unorm, "house albedo"), tex(normal, wgpu::TextureFormat::Rgba8Unorm, "house normal"));
+        // trilinear + anisotropic: siding and shingles are seen at grazing angles
+        let samp = self.device.create_sampler(&wgpu::SamplerDescriptor {
+            address_mode_u: wgpu::AddressMode::Repeat,
+            address_mode_v: wgpu::AddressMode::Repeat,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Linear,
+            anisotropy_clamp: 8,
+            ..Default::default()
+        });
+        let g = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("house"),
+            layout: &self.bgl_house,
+            entries: &[bge(33, wgpu::BindingResource::TextureView(&ta)), bge(34, wgpu::BindingResource::TextureView(&tn)), bge(35, wgpu::BindingResource::Sampler(&samp))],
+        });
+        self.house = Some(HouseGpu { vb, ib, groups, lod1, g });
+    }
+    /// Draw the house's LOD0 groups, each with its wall's surface bind group (main and nozzle passes).
+    fn draw_house(&self, p: &mut wgpu::RenderPass<'_>, pipe: &wgpu::RenderPipeline, textures: bool) {
+        let Some(h) = &self.house else { return };
+        p.set_pipeline(pipe);
+        if textures {
+            p.set_bind_group(2, &h.g, &[]);
+        }
+        p.set_vertex_buffer(0, h.vb.slice(..));
+        p.set_index_buffer(h.ib.slice(..), wgpu::IndexFormat::Uint32);
+        for (si, r) in &h.groups {
+            p.set_bind_group(1, si.map_or(&self.g_nosurf, |s| &self.surfs[s].3), &[]);
+            p.draw_indexed(r.clone(), 0, 0..1);
+        }
     }
     /// The dog's pose for the next frame and its distance from the camera, or None when there is no dog.
     /// Near: full mesh with fur shells fading in; far: the light LOD. Shadows always use the light LOD.
@@ -1130,6 +1259,12 @@ impl Gpu {
             if self.dog_draw.is_some() && ci == 0 {
                 self.draw_dog(&mut p, &self.p_sh_dog, 1, 1);
             }
+            if let Some(h) = self.house.as_ref().filter(|_| sk & 1024 == 0 && !visible_ranges(&[Chunk { start: 0, count: 1, c: HOUSE_C, r: HOUSE_R }], cm, Some(if ci == 0 { u.misc[0] } else { u.misc[1] })).is_empty()) {
+                p.set_pipeline(&self.p_sh_house);
+                p.set_vertex_buffer(0, h.vb.slice(..));
+                p.set_index_buffer(h.ib.slice(..), wgpu::IndexFormat::Uint32);
+                p.draw_indexed(h.lod1.clone(), 0, 0..1);
+            }
             p.set_pipeline(&self.p_sh_leaf);
             p.set_vertex_buffer(0, self.leaf_vb.slice(..));
             let cm = glam::Mat4::from_cols_array_2d(if ci == 0 { &cascades[0] } else { &self.c1_mat });
@@ -1165,6 +1300,9 @@ impl Gpu {
                 p.set_vertex_buffer(0, self.props_vb.slice(..));
                 p.draw(0..self.props_n, 0..1);
             }
+            if sk & 1024 == 0 && !visible_ranges(&[Chunk { start: 0, count: 1, c: HOUSE_C, r: HOUSE_R }], glam::Mat4::from_cols_array_2d(&u.vp), None).is_empty() {
+                self.draw_house(&mut p, &self.p_house, true);
+            }
             if let Some((lod, shells)) = self.dog_draw {
                 self.draw_dog(&mut p, &self.p_dog, lod, 1);
                 if shells > 0 {
@@ -1172,7 +1310,7 @@ impl Gpu {
                 }
             }
             p.set_pipeline(&self.p_surf);
-            for (_, _, _, bg) in self.surfs.iter().enumerate().filter(|(si, _)| *si != SI_CAR).map(|(_, x)| x) {
+            for (_, _, _, bg) in self.surfs.iter().enumerate().filter(|(si, _)| *si != SI_CAR && !crate::wash::is_house_surf(*si)).map(|(_, x)| x) {
                 p.set_bind_group(1, bg, &[]);
                 p.draw(0..6, 0..1);
             }
@@ -1225,10 +1363,11 @@ impl Gpu {
             p.set_vertex_buffer(0, self.static_vb.slice(..));
             p.draw(0..self.static_lot, 0..1);
             p.set_pipeline(&self.p_nz_surf);
-            for (_, _, _, bg) in self.surfs.iter().enumerate().filter(|(si, _)| *si != SI_CAR).map(|(_, x)| x) {
+            for (_, _, _, bg) in self.surfs.iter().enumerate().filter(|(si, _)| *si != SI_CAR && !crate::wash::is_house_surf(*si)).map(|(_, x)| x) {
                 p.set_bind_group(1, bg, &[]);
                 p.draw(0..6, 0..1);
             }
+            self.draw_house(&mut p, &self.p_nz_house, false);
             p.set_pipeline(&self.p_nz_ground);
             p.draw(0..6, 0..1);
             drop(p);

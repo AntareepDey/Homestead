@@ -24,7 +24,7 @@ pub const CAUSE_NAMES: [&str; 13] = [
 pub const WEEDS: [&str; 5] = ["", "Dandelion", "Clover", "Crabgrass", "Moss"];
 
 /// The leaking pipe runs from the house's back wall to the greenhouse; the leak is one cell on it.
-pub const PIPE_A: Vec2 = Vec2::new(34.2, 29.0);
+pub const PIPE_A: Vec2 = Vec2::new(44.0, 30.0); // by the old rose bed, clear of the patio and deck
 pub const PIPE_B: Vec2 = Vec2::new(62.0, 12.0);
 pub const PIPE_DEPTH: u8 = 30;
 
@@ -106,7 +106,7 @@ impl Soil {
                 s.ph[i] = 5.2 + 0.4 * f(18, 0.2); // oak leaves acidified the soil
             }
             // builder's rubble near the house walls and garage
-            let near_house = (x > 34.0 && x < 40.0 && z > 31.5 && z < 36.0) || (x > 17.0 && x < 20.0 && z > 12.5 && z < 20.0) || (x > 44.0 && x < 50.0 && z > 12.0 && z < 17.0);
+            let near_house = (x > 24.5 && x < 33.0 && z > 24.5 && z < 27.0) || (x > 17.0 && x < 19.9 && z > 12.2 && z < 17.5) || (x > 46.0 && x < 52.0 && z > 12.0 && z < 17.0);
             if near_house && f(19, 0.9) > 0.58 {
                 s.cause[i] = C_RUBBLE;
                 s.depth[i] = 5 + (hash(seed + i as u64) % 11) as u8;

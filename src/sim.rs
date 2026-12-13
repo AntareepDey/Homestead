@@ -7,7 +7,7 @@ pub const TW: usize = 1350; // turf cells along x (10 cm), lot is 135 m
 pub const TH: usize = 600; // along z, lot is 60 m
 pub const SAVE_VERSION: u32 = 4;
 pub const TAP: Vec2 = Vec2::new(19.9, 13.0);
-pub const DOOR: Vec2 = Vec2::new(19.5, 21.75);
+pub const DOOR: Vec2 = Vec2::new(20.3, 18.6); // foot of the front porch steps
 
 // ground kinds stored in turf.kind
 pub const LAWN: u8 = 0;
@@ -84,20 +84,31 @@ pub struct Bx {
     pub max: Vec3,
     pub col: [f32; 3],
     pub solid: bool,
-    pub mat: u8, // shader material: 0 render, 1 roof, 2 wood, 3 glass, 4 leaves, 5 car paint, 6 rubber, 7 hedge, 8 bark, 9 house walls
+    pub mat: u8, // shader material: 0 render, 1 roof, 2 wood, 3 glass, 4 leaves, 5 car paint, 6 rubber, 7 hedge, 8 bark, 9 house (proxy: the model is drawn instead)
 }
 const fn bx(a: [f32; 3], b: [f32; 3], col: [f32; 3], solid: bool, mat: u8) -> Bx {
     Bx { min: Vec3::new(a[0], a[1], a[2]), max: Vec3::new(b[0], b[1], b[2]), col, solid, mat }
 }
 const TRUNK: [f32; 3] = [0.3, 0.22, 0.14];
 const LEAF: [f32; 3] = [0.2, 0.36, 0.14];
-/// Index of the first roof box; roofs are drawn as gables but cast box shadows.
-pub const ROOFS: [usize; 2] = [1, 3];
+const SAGE: [f32; 3] = [0.62, 0.64, 0.55];
 pub const BOXES: &[Bx] = &[
-    bx([20., 0., 12.], [34., 5.5, 32.], [0.85, 0.8, 0.7], true, 9), // house
-    bx([19.6, 5.5, 11.6], [34.4, 8.5, 32.4], [0.36, 0.26, 0.22], false, 1),
-    bx([20., 0., 4.], [30., 2.8, 12.], [0.8, 0.78, 0.7], true, 0), // garage
-    bx([19.8, 2.8, 3.8], [30.2, 4.2, 12.2], [0.3, 0.3, 0.32], false, 1),
+    // the house (Models/House, drawn from web/assets/house.bin): proxies for collision, the hose, wind shelter,
+    // far shadows, ground AO and reflections. Heights are the mean roof height of each volume.
+    bx([19.9, 0., 3.9], [27.9, 4.6, 12.7], SAGE, true, 9), // garage
+    bx([19.9, 0., 11.9], [24.5, 8.0, 17.7], SAGE, true, 9), // front bay
+    bx([24.3, 0., 6.9], [33.1, 8.0, 24.4], SAGE, true, 9), // main house
+    bx([32.9, 0., 19.6], [37.9, 7.5, 24.4], SAGE, true, 9), // rear bay
+    bx([32.9, 0., 7.4], [39.1, 0.7, 19.8], [0.55, 0.52, 0.47], true, 9), // back porch deck
+    bx([32.9, 2.9, 7.2], [39.4, 3.6, 19.9], [0.36, 0.26, 0.22], false, 9), // back porch roof
+    bx([21.7, 0., 17.5], [24.5, 0.75, 24.2], [0.55, 0.52, 0.47], true, 9), // front porch deck
+    bx([20.6, 0., 17.5], [21.9, 0.6, 19.7], [0.45, 0.33, 0.22], true, 9), // front steps
+    bx([21.5, 2.7, 17.4], [24.5, 3.3, 24.4], [0.62, 0.64, 0.66], false, 9), // front porch roof
+    bx([23.0, 2.7, 0.75], [27.8, 3.4, 4.0], [0.62, 0.64, 0.66], false, 9), // carport roof
+    bx([23.15, 0., 1.05], [23.4, 2.7, 1.3], [0.88, 0.88, 0.86], true, 9), // carport posts
+    bx([27.3, 0., 1.05], [27.55, 2.7, 1.3], [0.88, 0.88, 0.86], true, 9),
+    bx([26.1, 0., 24.2], [27.8, 11.7, 25.1], [0.6, 0.55, 0.45], true, 9), // south chimney
+    bx([35.7, 0., 6.3], [37.3, 7.0, 7.9], [0.6, 0.55, 0.45], true, 9), // north chimney
     bx([95., 0., 3.], [101., 2.6, 9.], [0.45, 0.33, 0.22], true, 2), // shed
     bx([94.8, 2.6, 2.8], [101.2, 2.9, 9.2], [0.25, 0.25, 0.25], false, 1),
     bx([62., 0., 3.], [76., 3., 13.], [0.68, 0.8, 0.84], true, 3), // greenhouse
@@ -109,7 +120,6 @@ pub const BOXES: &[Bx] = &[
     bx([10.95, 0., 6.45], [15.17, 0.3, 8.1], [0.05, 0.05, 0.05], true, 6), // Porsche 911 (992): chassis
     bx([10.8, 0.3, 6.35], [15.32, 0.95, 8.2], [0.6, 0.035, 0.03], true, 5), // body (Guards Red)
     bx([11.8, 0.95, 6.5], [14.0, 1.3, 8.05], [0.08, 0.09, 0.1], true, 3), // glasshouse
-    bx([40., 0., 20.], [44.1, 0.285, 28.], [0.45, 0.33, 0.22], false, 2), // timber deck frame (top just under the deck boards at 0.30 m: coplanar faces z-fight)
     bx([62.6, 0., 45.6], [63.4, 4., 46.4], TRUNK, true, 8), // oak
     bx([58., 3.5, 41.], [68., 10., 51.], LEAF, false, 4),
     bx([49.8, 0., 37.8], [50.2, 2., 38.2], TRUNK, true, 8), // old apple
@@ -133,10 +143,12 @@ fn inr(x: f32, z: f32, x0: f32, z0: f32, x1: f32, z1: f32) -> bool {
     x >= x0 && x < x1 && z >= z0 && z < z1
 }
 pub fn kind_at(x: f32, z: f32) -> u8 {
-    let built = [(20., 4., 34., 32.), (95., 3., 101., 9.), (62., 3., 76., 13.), (95., 11., 99., 14.), (40., 20., 44.1, 28.)];
+    // house footprint (garage, front bay, main house, rear bay, porches), shed, greenhouse, compost
+    let built = [(20., 3.95, 27.8, 12.6), (20., 12., 24.4, 17.6), (24.4, 7., 33., 24.3), (33., 19.7, 37.8, 24.3), (33., 7.5, 39., 19.7), (20.7, 17.6, 24.4, 24.1), (26.2, 24.3, 27.7, 25.), (95., 3., 101., 9.), (62., 3., 76., 13.), (95., 11., 99., 14.)];
     if built.iter().any(|&(a, b, c, d)| inr(x, z, a, b, c, d)) {
         BUILT
-    } else if inr(x, z, 0., 4., 20., 12.) || inr(x, z, 34., 17., 40., 31.) || inr(x, z, 0., 21., 20., 22.5) {
+    } else if inr(x, z, 0., 4., 20., 12.) || inr(x, z, 39.5, 8., 45.5, 22.) || inr(x, z, 0., 17.85, 20.7, 19.35) || inr(x, z, 23., 0.75, 27.8, 3.95) {
+        // driveway, patio, front path to the porch steps, carport
         HARD
     } else if (0..4).any(|i| inr(x, z, 79. + 3. * i as f32, 4., 80.4 + 3. * i as f32, 14.)) || z >= 59. {
         SOIL
@@ -304,6 +316,8 @@ pub const T_RAKE: u8 = 5;
 pub const GARAGE: Vec2 = Vec2::new(19.3, 8.0);
 pub const COMPOST: Vec2 = Vec2::new(97.0, 12.5);
 pub const TAP3: Vec3 = Vec3::new(19.88, 0.5, 13.0);
+/// Centre of the round teak table on the patio (wash.rs SURFS "Patio table" sits on it).
+pub const PATIO_TABLE: Vec3 = Vec3::new(42.5, 0.0, 15.0);
 const SEEN_FRONT: usize = 18;
 const SEEN_BACK: usize = 19;
 
@@ -418,7 +432,7 @@ impl World {
     pub fn new(o: NewGame) -> Self {
         let start = (o.start_min / 1440.0).floor() * 1440.0 + 7.0 * 60.0; // first morning, 07:00
         let start = if o.mode == 0 { o.start_min } else { start };
-        let pos = Vec3::new(-1.0, 0.0, 22.0);
+        let pos = Vec3::new(-1.0, 0.0, 18.6); // on the pavement at the end of the front path
         let mut w = World {
             seed: o.seed,
             mode: o.mode,
@@ -775,7 +789,7 @@ impl World {
         let today_day = self.game_min as f32 / 1440.0;
         use rayon::prelude::*;
         let seed = self.seed;
-        self.surfaces.par_iter_mut().enumerate().for_each(|(si, s)| {
+        self.surfaces.par_iter_mut().enumerate().filter(|(si, _)| washable(*si)).for_each(|(si, s)| {
             let dens = s.density;
             for iv in 0..s.nv {
                 for iu in 0..s.nu {
@@ -1131,6 +1145,16 @@ impl World {
         self.overlay = i.inspect && self.tool == T_WASHER;
         if i.inspect {
             self.inspect_txt = self.inspect(eye, look);
+            // story marks on walls that are no longer washed (the height chart, the date stone): look closely
+            if let Some((t, Some((si, u, v)))) = self.raycast(eye, look, 4.0) {
+                for f in crate::story::FINDS.iter() {
+                    if let crate::story::Trigger::Wash(fs, u0, v0, u1, v1) = f.trigger {
+                        if fs == si && !washable(si) && t < 4.0 && (u0 - 0.3..u1 + 0.3).contains(&u) && (v0 - 0.3..v1 + 0.3).contains(&v) {
+                            self.story_trigger(f.trigger);
+                        }
+                    }
+                }
+            }
         }
 
         // ---- tools ----
@@ -1167,6 +1191,7 @@ impl World {
                         self.prompt = "Hose kinked: pressure drops. Pull it straight".into();
                     }
                     sprays = self.spray(eye, look, dt);
+                    self.spraying = self.spraying.filter(|&si| washable(si)); // the spray just runs off the house and greenhouse
                 }
             }
             _ if self.x.build.is_some() => {
@@ -1264,8 +1289,8 @@ impl World {
                 }
                 self.turf.dirty = Some([cx.saturating_sub(4), cz.saturating_sub(4), (cx + 5).min(TW), (cz + 5).min(TH)]);
             }
-            if p.x > 18.5 && p.x < 20.2 && p.z > 12.0 && p.z < 32.0 {
-                self.plant_damage = (self.plant_damage + bio).min(1.0); // the flower border
+            if (p.x > 18.5 && p.x < 20.0 && p.z > 12.0 && p.z < 17.6) || (p.x > 20.2 && p.x < 21.7 && p.z > 19.7 && p.z < 24.4) {
+                self.plant_damage = (self.plant_damage + bio).min(1.0); // the flower borders
             }
         }
         if self.pos.xz().distance(DOOR) < 3.0 && self.prompt.is_empty() {
@@ -1678,7 +1703,17 @@ impl World {
         if version > SAVE_VERSION {
             return Err(format!("save version {version} is newer than this game"));
         }
-        let s: SaveData = postcard::from_bytes(&v2_to_v3(bytes, version)).map_err(|e| format!("save unreadable: {e}"))?;
+        let mut s: SaveData = postcard::from_bytes(&v2_to_v3(bytes, version)).map_err(|e| format!("save unreadable: {e}"))?;
+        if s.grime.len() == SURFS.len() + 1 {
+            // saved with the timber deck (since removed): drop its surface, the later ones move down one
+            s.grime.remove(SI_OLD_DECK);
+            s.damage.remove(SI_OLD_DECK);
+            s.seal.remove(SI_OLD_DECK);
+            if s.seen.len() > SURFS.len() {
+                s.seen.remove(SI_OLD_DECK);
+                s.seen.insert(SURFS.len(), false);
+            }
+        }
         let mut w = World::new(NewGame { seed: s.seed, mode: s.mode, preset: s.weather.preset, lat: s.lat, lon: s.lon, city: s.city, start_min: s.game_min });
         w.game_min = s.game_min;
         w.epoch = s.epoch;
@@ -1716,8 +1751,11 @@ impl World {
         }
         let epoch_day = (w.epoch / 1440.0) as f32;
         for (si, surf) in w.surfaces.iter_mut().enumerate() {
-            if s.grime[si].len() != surf.g.len() {
-                return Err("save is corrupt".into());
+            if s.grime[si].len() != surf.g.len() || s.damage[si].len() != surf.g.len() || s.seal[si].len() != surf.g.len() {
+                continue; // the surface was resized (the house walls when the model replaced the box house): keep fresh grime
+            }
+            if !washable(si) {
+                continue; // no longer washed: it stays clean
             }
             for i in 0..surf.g.len() {
                 surf.g[i] = s.grime[si][i].map(|x| x as f32 / 255.0);
@@ -1948,11 +1986,12 @@ mod tests {
             stamp(&mut w.surfaces[si], si, 5.01, 4.01, &jet(pressure(1.0, 0.1), 0.02, false, 0, 1.0 / 60.0, 0.0));
         }
         assert!(w.surfaces[si].dmg[i] > 0.05, "0° at 10 cm etches concrete");
-        // and the softwood deck furs under a 15° tip held close
+        // and the softwood fence boards fur under a 15° tip held close
         let d = 14;
-        let k = (2.0 * 40.0) as usize * w.surfaces[d].nu + (2.0 * 40.0) as usize;
+        assert_eq!(SURFS[d].mat, S_CLAD);
+        let k = (1.0 * 30.0) as usize * w.surfaces[d].nu + (2.0 * 30.0) as usize;
         for _ in 0..60 {
-            stamp(&mut w.surfaces[d], d, 2.01, 2.01, &jet(pressure(0.55, 0.12), 0.02, false, 0, 1.0 / 60.0, 0.0));
+            stamp(&mut w.surfaces[d], d, 2.01, 1.01, &jet(pressure(0.55, 0.12), 0.02, false, 0, 1.0 / 60.0, 0.0));
         }
         assert!(w.surfaces[d].dmg[k] > 0.05, "15° close to softwood furs it");
     }
@@ -2159,6 +2198,19 @@ mod tests {
         assert!(w.turf.h[c] > h0, "grass grows over three June days");
     }
 
+    #[test]
+    fn save_from_before_the_deck_was_removed_loads() {
+        let mut w = world();
+        w.surfaces[SI_CAR].g[5] = [0.0, 0.0, 0.7, 0.0];
+        let mut s: SaveData = postcard::from_bytes(&w.save(0.0)).unwrap();
+        // the old layout: an 8 x 4 m deck at 40 texels/m sat at index 14
+        let n = 160 * 320;
+        s.grime.insert(SI_OLD_DECK, vec![[9; 4]; n]);
+        s.damage.insert(SI_OLD_DECK, vec![0; n]);
+        s.seal.insert(SI_OLD_DECK, vec![0; n]);
+        let l = World::load(&postcard::to_allocvec(&s).unwrap()).expect("old save loads");
+        assert!((l.surfaces[SI_CAR].g[5][2] - 0.7).abs() < 0.01, "the car's grime moved down with it");
+    }
     #[test]
     fn save_round_trip() {
         let mut w = world();

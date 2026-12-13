@@ -1,5 +1,7 @@
 # Rust build output (every crate, including tools/dogbake)
 target/
+# web build output: ./build.sh regenerates it (wasm, bundled JS, copies of web/); wrangler deploys it from disk
+/dist/
 # raw source art (hundreds of MB); the game ships the baked web/assets (tools/dogbake)
 /Models/
 # Python bytecode (tools/dogbake)

@@ -374,10 +374,11 @@ fn house_window(p: vec3<f32>, n: vec3<f32>) -> bool {
   let f = fract(a / 4.0);
   return f > 0.3 && f < 0.75 && ((p.y > 1.2 && p.y < 2.4) || (p.y > 3.4 && p.y < 4.6));
 }
-/// `w`: position in the window (0..1 across, 0..1 up), `d`: view ray into the room (x across, y up, z inward).
-fn interior(w: vec2<f32>, d0: vec3<f32>, size: vec2<f32>, seed: f32) -> vec3<f32> {
-  let rw = size.x + 2.6; let depth = 3.2 + seed * 2.0; let ch = 2.6;
-  let p0 = vec3((w.x - 0.5) * size.x, 0.9 + w.y * size.y, 0.0);
+/// A room behind the glass: `p0` entry point (x across from the room centre, y above the floor, z = 0 at the
+/// glass), `d0` view ray (x across, y up, z inward). Returns the lit colour and the light level at the hit.
+struct Room { c: vec3<f32>, light: vec3<f32> };
+fn room(p0: vec3<f32>, d0: vec3<f32>, rw: f32, depth: f32, seed: f32) -> Room {
+  let ch = 2.6;
   let d = normalize(vec3(d0.x, d0.y, max(d0.z, 0.05)));
   let tx = (select(-rw * 0.5, rw * 0.5, d.x > 0.0) - p0.x) / d.x;
   let ty = (select(0.0, ch, d.y > 0.0) - p0.y) / d.y;
@@ -399,10 +400,15 @@ fn interior(w: vec2<f32>, d0: vec3<f32>, size: vec2<f32>, seed: f32) -> vec3<f32
   let day = sh_irr(vec3(0.0, 0.0, -1.0)) * PI * 0.35 * (1.0 - h.z / depth * 0.65);
   let lit = step(seed, u.misc.w);
   let lamp = vec3(1.0, 0.72, 0.42) * 1.6 / (1.0 + dot(h - vec3(0.0, ch - 0.3, depth * 0.5), h - vec3(0.0, ch - 0.3, depth * 0.5)) * 0.3) * lit;
-  var col = srgb(c) * (day + lamp);
+  return Room(srgb(c) * (day + lamp), day * 1.4 + lamp * 0.6 + 0.02);
+}
+/// `w`: position in the window (0..1 across, 0..1 up), `d`: view ray into the room (x across, y up, z inward).
+fn interior(w: vec2<f32>, d0: vec3<f32>, size: vec2<f32>, seed: f32) -> vec3<f32> {
+  let r = room(vec3((w.x - 0.5) * size.x, 0.9 + w.y * size.y, 0.0), d0, size.x + 2.6, 3.2 + seed * 2.0, seed);
+  var col = r.c;
   // curtains drawn at the sides
   let cx = abs(w.x - 0.5);
-  if cx > 0.36 - seed * 0.08 { col = srgb(mix(vec3(0.7, 0.62, 0.5), vec3(0.45, 0.5, 0.6), seed)) * (0.75 + 0.25 * sin(w.x * 70.0)) * (day * 1.4 + lamp * 0.6 + 0.02); }
+  if cx > 0.36 - seed * 0.08 { col = srgb(mix(vec3(0.7, 0.62, 0.5), vec3(0.45, 0.5, 0.6), seed)) * (0.75 + 0.25 * sin(w.x * 70.0)) * r.light; }
   return col;
 }
 fn window_glass(wuv: vec2<f32>, size: vec2<f32>, n: vec3<f32>, tang: vec3<f32>, wp: vec3<f32>, seed: f32) -> vec3<f32> {
@@ -1140,6 +1146,130 @@ fn dog_normal(in: DOut) -> vec3<f32> {
   return cascade.vp * dog.m * vec4(dog_local(v).p, 1.0);
 }
 
+// ---------- the house (tools/housebake: web/assets/house.bin + two tiling texture arrays) ----------
+const HOUSE_MIN = vec3(18.0, -0.5, -1.0); // quantization box: tools/housebake QMIN/QEXT, render.rs HOUSE_MIN/EXT
+const HOUSE_EXT = vec3(24.0, 13.0, 28.0);
+@group(2) @binding(33) var house_alb: texture_2d_array<f32>; // sRGB colour per layer
+@group(2) @binding(34) var house_nrm: texture_2d_array<f32>; // xy tangent normal (OpenGL), z roughness
+@group(2) @binding(35) var house_samp: sampler;              // repeat, trilinear, anisotropic
+struct HIn { @location(0) q: vec4<u32>, @location(1) n: vec4<f32>, @location(2) uv: vec2<f32> };
+struct HOut { @builtin(position) pos: vec4<f32>, @location(0) w: vec3<f32>, @location(1) n: vec3<f32>, @location(2) uv: vec2<f32>, @location(3) @interpolate(flat) m: u32 };
+fn house_pos(q: vec4<u32>) -> vec3<f32> { return HOUSE_MIN + vec3<f32>(q.xyz) / 65535.0 * HOUSE_EXT; }
+@vertex fn vs_house(v: HIn) -> HOut {
+  let p = house_pos(v.q);
+  return HOut(u.vp * vec4(p, 1.0), p, v.n.xyz, v.uv, v.q.w);
+}
+@vertex fn vs_shadow_house(@location(0) q: vec4<u32>) -> @builtin(position) vec4<f32> { return cascade.vp * vec4(house_pos(q), 1.0); } // position-only fetch
+/// Rooms behind the house's glass, on a world-space grid (3.8 m rooms, 3 m storeys from the 0.65 m floor):
+/// the panes need no per-window data.
+fn house_room(wp: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
+  let v = normalize(wp - u.cam.xyz);
+  let tang = normalize(cross(vec3(0.0, 1.0, 0.0), n));
+  let a = dot(wp, tang);
+  let rw = 3.8;
+  let cell = floor(a / rw);
+  let fl = floor((wp.y - 0.65) / 3.0);
+  let seed = hash2(vec2(cell, fl) + n.xz * 7.0);
+  let p0 = vec3(a - (cell + 0.5) * rw, clamp(wp.y - 0.65 - fl * 3.0, 0.05, 2.55), 0.0);
+  return room(p0, vec3(dot(v, tang), v.y, dot(v, -n)), rw, 3.2 + seed * 2.0, seed).c * 0.85;
+}
+// house material ids (tools/housebake mat_id): 0 stone, 1 white trim, 2 light metal roofs, 3 shingles, 4 glass,
+// 5 frosted glass, 6 board-and-batten, 7 wood, 8 dark metal, 9 lap siding, 10 concrete, 11 window frames
+@fragment fn fs_house(in: HOut) -> FOut {
+  let m = min(in.m, 11u);
+  let layers = array<i32, 12>(0, -1, -1, 1, -1, -1, 5, 2, 3, 5, 4, -1);
+  let tints = array<vec3<f32>, 12>(vec3(1.0), vec3(0.86, 0.86, 0.84), vec3(0.66, 0.68, 0.7), vec3(1.0), vec3(0.0), vec3(0.82, 0.84, 0.85), vec3(0.64, 0.66, 0.57), vec3(1.0), vec3(1.0), vec3(0.62, 0.65, 0.56), vec3(1.0), vec3(0.05, 0.05, 0.055));
+  // satin paint, varnish and frames stay above 0.6, so screen-space reflections run only on glass and metal roofs
+  let roughs = array<f32, 12>(-1.0, 0.62, 0.35, -1.0, 0.02, 0.3, -1.0, -1.0, -1.0, -1.0, -1.0, 0.62);
+  let porous = array<f32, 12>(0.42, 0.0, 0.0, 0.3, 0.0, 0.0, 0.1, 0.35, 0.0, 0.1, 0.5, 0.0); // darkening when soaked
+  let li = layers[m];
+  let wp = in.w;
+  // texture fetches and derivatives up front (uniform control flow)
+  let tuv = vec2(in.uv.x, 1.0 - in.uv.y); // OBJ v points up; image rows go down
+  let ta = textureSample(house_alb, house_samp, tuv, max(li, 0));
+  let tn = textureSample(house_nrm, house_samp, tuv, max(li, 0));
+  let dp1 = dpdx(wp); let dp2 = dpdy(wp); let du1 = dpdx(in.uv); let du2 = dpdy(in.uv);
+  // the washable wall this face lies on (S.size = 0 for the rest): grime, damage, chemicals and water
+  let on_wall = s.size.x > 0.0;
+  let q = wp - s.o.xyz;
+  let wm = clamp(vec2(dot(q, s.uu.xyz) / max(s.size.x, 1e-3), dot(q, s.vv.xyz) / max(s.size.y, 1e-3)), vec2(0.0), max(s.size.xy - 0.001, vec2(0.0)));
+  let suv = wm / max(s.size.xy, vec2(1e-3));
+  var g = vec4(0.0); var a = vec4(0.0, -1e9, 0.0, 0.0); var wd = vec4(0.0);
+  if on_wall { g = textureSampleLevel(grime, samp, suv, 0.0); a = aux_at(suv); wd = textureSampleLevel(water, samp, suv, 0.0); }
+
+  let n0 = normalize(in.n);
+  var n = n0;
+  if li >= 0 { // normal map through the cotangent frame of the uv mapping
+    let t2 = cross(dp2, n0); let t1 = cross(n0, dp1);
+    let T = t2 * du1.x + t1 * du2.x;
+    let B = t2 * du1.y + t1 * du2.y;
+    let inv = inverseSqrt(max(max(dot(T, T), dot(B, B)), 1e-20));
+    let xy = tn.xy * 2.0 - 1.0;
+    n = normalize(T * inv * xy.x + B * inv * xy.y + n0 * sqrt(max(1.0 - dot(xy, xy), 0.0)));
+  }
+  var c = tints[m];
+  if li >= 0 { c = ta.rgb * tints[m]; }
+  var rough = select(roughs[m], tn.z, roughs[m] < 0.0);
+  if m == 7u { rough = max(rough, 0.62); }
+  var f0 = vec3(0.04);
+  // the story's height chart under the grime on the garage side wall (wash.rs SURFS[4], story.rs Wash(4, ..))
+  if on_wall && u32(s.n.w) == 4u && m != 4u {
+    let r = wm - vec2(3.2, 0.8);
+    if r.x > 0.0 && r.x < 0.12 && r.y > 0.0 && r.y < 1.1 && line(r.y, 0.1, 0.004) > 0.5 { c = vec3(0.25); }
+    let marks = array<vec3<f32>, 5>(vec3(0.22, 0.0, 0.8), vec3(0.35, 0.0, 0.8), vec3(0.48, 0.8, 0.1), vec3(0.62, 0.0, 0.8), vec3(0.82, 0.0, 0.8));
+    for (var k = 0; k < 5; k++) { if r.x > 0.14 && r.x < 0.9 && abs(r.y - marks[k].x) < 0.006 { c = vec3(marks[k].y * 0.6, 0.15, marks[k].z * 0.5); } }
+  }
+  let painted = m == 1u || m == 6u || m == 9u || m == 7u;
+  // grime layers: dirt dulls, algae darkens and softens, stains, efflorescence; the jet strips paint to primer
+  c = mix(c, vec3(0.34, 0.29, 0.21), g.r * 0.75);
+  c = mix(c, vec3(0.08, 0.13, 0.04), g.g * 0.85);
+  c = mix(c, vec3(0.05, 0.045, 0.04), g.b * 0.85);
+  c = mix(c, vec3(0.93, 0.93, 0.88), g.a * 0.6);
+  rough = mix(rough, 0.95, max(g.r, g.g) * 0.7);
+  c = mix(c, select(c * 0.7 + vec3(0.15), vec3(0.5, 0.5, 0.52), painted), sat(a.r * 1.5));
+  c = chem_film(c, a.a, u.grass.z - a.b, wm, &rough);
+  let film = wd.r * wd.r; // mm
+  c *= 1.0 - porous[m] * sat(sqrt(wd.b) * (0.85 + 0.3 * vnoise(wm * 9.0)));
+  c = mix(c, vec3(0.3, 0.24, 0.16), sat(wd.g) * sat(film * 4.0) * 0.6);
+  if on_wall && u.fx.z > 0.5 { // missed-spot overlay (inspect while holding the washer)
+    let gsum = sat(g.r + g.g + g.b + g.a * 0.5);
+    let lo = select(vec3(0.1, 0.8, 0.2), vec3(0.15, 0.45, 0.95), u.fx.z > 1.5);
+    let hi = select(vec3(1.0, 0.1, 0.05), vec3(1.0, 0.6, 0.05), u.fx.z > 1.5);
+    c = mix(c, mix(lo, hi, smoothstep(0.05, 0.4, gsum)), 0.65);
+  }
+  let vis = shadow(wp, n0, in.pos.xy);
+  let v = normalize(u.cam.xyz - wp);
+  if m == 4u { // glass: rooms behind it, dulled by the wall's grime
+    let f = fresnel(dot(n0, v), 0.04);
+    var behind = house_room(wp, n0);
+    let dirt = sat(g.r * 0.8 + g.g * 0.9 + g.a * 0.5);
+    behind = mix(behind, srgb(mix(vec3(0.6, 0.62, 0.6), vec3(0.3, 0.33, 0.2), g.g)) * sh_irr(n0) * PI * 0.5, dirt * 0.75);
+    let wet = smoothstep(0.004, 0.06, film);
+    let col = behind * (1.0 - f) + u.light_rad.rgb * d_ggx(sat(dot(n0, normalize(u.light.xyz + v))), 0.01) * f * vis * 0.25;
+    return fout(fogged(col, wp), n0, max(f, 0.06 + wet * 0.2), 0.02, vec3(0.0));
+  }
+  if m == 2u { f0 = srgb(c); c *= 0.06; } // standing-seam metal
+  // rain and spray water: darker and glossier; snow settles on what faces up
+  let wet = max(u.fog.w * sat(n0.y * 1.5 + 0.25), smoothstep(0.004, 0.06, film));
+  c *= 1.0 - 0.35 * wet * (0.4 + porous[m]);
+  rough = mix(rough, 0.12, wet * 0.6);
+  let ao = mix(0.6, 1.0, sat(wp.y / 1.2));
+  let r = shade(Mat(srgb(snowy(c, max(n0.y, 0.0))), rough, f0, ao), n, wp, vis);
+  var col = r.c;
+  if m == 5u { col += vec3(1.0, 0.72, 0.42) * 2.2 * u.misc.w; } // frosted lantern glass glows at night
+  return fout(fogged(col, wp), n, r.w, rough, r.ind);
+}
+/// Nozzle view: the house's washable walls report their surface and metres; the rest of it shadows the spray.
+@fragment fn fs_nz_house(in: HOut) -> @location(0) vec4<f32> {
+  let t = distance(in.w, u.cam.xyz);
+  if s.size.x > 0.0 {
+    let q = in.w - s.o.xyz;
+    let m = clamp(vec2(dot(q, s.uu.xyz) / s.size.x, dot(q, s.vv.xyz) / s.size.y), vec2(0.0), s.size.xy - 0.001);
+    return vec4(s.o.w + nz_cos(in.w, s.n.xyz), m, t);
+  }
+  return vec4(-1.0, 0.0, 0.0, t);
+}
+
 // ---------- shadow map generation ----------
 @vertex fn vs_shadow_mesh(v: MIn) -> @builtin(position) vec4<f32> {
   return cascade.vp * vec4(sway_mesh(v.p, v.c.a - 1.0), 1.0);
@@ -1294,7 +1424,7 @@ fn nz_cos(w: vec3<f32>, n: vec3<f32>) -> f32 { return clamp(abs(dot(normalize(w 
   let t = distance(wp, u.cam.xyz);
   if (abs(mat - 5.0) < 0.5 || abs(mat - 3.0) < 0.5) && wp.x > 10.7 && wp.x < 15.42 && wp.z > 6.25 && wp.z < 8.3 && wp.y < 1.35 {
     let n = normalize(in.n);
-    return vec4(16.0 + nz_cos(wp, n), car_uv(wp, n), t);
+    return vec4(15.0 + nz_cos(wp, n), car_uv(wp, n), t); // 15 = wash.rs SI_CAR
   }
   return vec4(-1.0, 0.0, 0.0, t);
 }

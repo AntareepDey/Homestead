@@ -336,10 +336,10 @@ pub struct Chunk {
 pub fn build() -> (Vec<V>, usize, Vec<FV>, Vec<Chunk>) {
     let mut chunks: Vec<Chunk> = Vec::new();
     let (mut geo, mut fol) = (Vec::new(), Vec::new());
-    for (i, b) in BOXES.iter().enumerate() {
+    for b in BOXES.iter() {
         let c = col(b.col, b.mat as f32);
         match b.mat {
-            _ if ROOFS.contains(&i) => push_gable(&mut geo, b.min, b.max, c),
+            9 => {} // the house: proxies for the model (render.rs draws web/assets/house.bin)
             4 => {} // canopies: generated trees below
             8 => {} // trunks: generated with the tree
             7 => {
@@ -403,7 +403,6 @@ pub fn build() -> (Vec<V>, usize, Vec<FV>, Vec<Chunk>) {
         }
     }
     greenhouse(&mut geo);
-    house_details(&mut geo);
     props(&mut geo, &mut fol, &mut chunks);
     let split = geo.len();
     surroundings(&mut geo);
@@ -475,7 +474,7 @@ fn props(g: &mut Vec<V>, fol: &mut Vec<FV>, chunks: &mut Vec<Chunk>) {
         rand01(4242, n, 1)
     };
     // post-and-rail fence along the street, open at the driveway and path
-    for (za, zb) in [(0.2f32, 4.0f32), (12.0, 21.0), (22.5, 58.8)] {
+    for (za, zb) in [(0.2f32, 4.0f32), (12.0, 17.85), (19.35, 58.8)] {
         let mut z = za;
         while z <= zb + 0.01 {
             push_aabb(g, Vec3::new(-0.36, 0.0, z - 0.05), Vec3::new(-0.26, 1.1, z + 0.05), wood);
@@ -499,8 +498,8 @@ fn props(g: &mut Vec<V>, fol: &mut Vec<FV>, chunks: &mut Vec<Chunk>) {
             push_aabb(g, mn, mx, wire);
         }
     }
-    // patio table, chairs and parasol
-    let tc = Vec3::new(37.2, 0.0, 24.0);
+    // patio table, chairs and parasol (patio: x 39.5..45.5, z 8..22, off the back porch steps)
+    let tc = PATIO_TABLE;
     let teak = col([0.42, 0.28, 0.16], M_WOOD);
     push_cyl(g, tc + Vec3::Y * 0.7, tc + Vec3::Y * 0.74, 0.62, 0.62, 20, teak);
     push_disc(g, tc + Vec3::Y * 0.74, 0.62, 1.0, teak);
@@ -528,6 +527,11 @@ fn props(g: &mut Vec<V>, fol: &mut Vec<FV>, chunks: &mut Vec<Chunk>) {
             push_cyl(g, Vec3::new(x + 0.05, 0.1, z), Vec3::new(x + 0.05, 0.1, z + 0.05), 0.1, 0.1, 10, col([0.05, 0.05, 0.05], M_RUBBER));
         }
     }
+    // outdoor tap on the front bay (hose reach is measured from here) and the hose reel below it
+    push_aabb(g, Vec3::new(19.88, 0.45, 12.95), Vec3::new(19.98, 0.6, 13.05), col([0.7, 0.55, 0.2], M_METAL));
+    // mailbox at the end of the driveway
+    push_aabb(g, Vec3::new(-0.6, 0.0, 12.6), Vec3::new(-0.52, 1.05, 12.68), col([0.3, 0.22, 0.15], M_WOOD));
+    push_aabb(g, Vec3::new(-0.75, 1.05, 12.5), Vec3::new(-0.35, 1.3, 12.8), col([0.15, 0.2, 0.15], M_METAL));
     let hr = Vec3::new(19.55, 0.0, 13.7);
     push_cyl(g, hr + Vec3::new(0.0, 0.35, -0.15), hr + Vec3::new(0.0, 0.35, 0.15), 0.28, 0.28, 18, col([0.15, 0.45, 0.2], M_PAINT));
     push_aabb(g, hr + Vec3::new(-0.05, 0.0, -0.18), hr + Vec3::new(0.05, 0.62, 0.18), col([0.3, 0.3, 0.32], M_METAL));
@@ -553,12 +557,12 @@ fn props(g: &mut Vec<V>, fol: &mut Vec<FV>, chunks: &mut Vec<Chunk>) {
         }
         chunks.push(Chunk { start, count: fol.len() as u32 - start, c: Vec3::new(x, 0.4, 9.0), r: 5.5 });
     }
-    // flower border along the facade (either side of the path)
+    // flower borders: under the front bay, and in front of the porch (either side of the path and steps)
     let start = fol.len() as u32;
-    for (za, zb) in [(12.4f32, 20.6f32), (22.9, 31.6)] {
+    for (x0, za, zb) in [(18.9f32, 12.4f32, 17.4f32), (20.35, 19.9, 24.2)] {
         let count = ((zb - za) * 22.0) as usize;
         for _ in 0..count {
-            let c = Vec3::new(18.9 + r() * 0.95, 0.0, za + r() * (zb - za));
+            let c = Vec3::new(x0 + r() * 1.1, 0.0, za + r() * (zb - za));
             let h = 0.22 + r() * 0.3;
             let seed = r();
             for ang in [0.0f32, std::f32::consts::FRAC_PI_2] {
@@ -569,67 +573,7 @@ fn props(g: &mut Vec<V>, fol: &mut Vec<FV>, chunks: &mut Vec<Chunk>) {
             card(fol, c + Vec3::Y * h * 0.45, d * 0.1, Vec3::Y * h * 0.45, (d + Vec3::Y).normalize(), seed, 0.3, 3.0);
         }
     }
-    chunks.push(Chunk { start, count: fol.len() as u32 - start, c: Vec3::new(19.4, 0.3, 22.0), r: 10.5 });
-}
-
-fn house_details(g: &mut Vec<V>) {
-    let sill = col([0.82, 0.8, 0.76], M_TRIM);
-    let gutter = col([0.9, 0.9, 0.88], M_METAL);
-    // front facade (x = 20): sills under the painted windows of the washable surface
-    for wx in [2.5f32, 6.0, 12.0, 15.5] {
-        for y in [1.2f32, 3.4] {
-            push_aabb(g, Vec3::new(19.82, y - 0.08, 12.0 + wx - 0.06), Vec3::new(20.0, y, 12.0 + wx + 2.06), sill);
-            push_aabb(g, Vec3::new(19.9, y + 1.2, 12.0 + wx - 0.06), Vec3::new(20.0, y + 1.32, 12.0 + wx + 2.06), sill);
-        }
-    }
-    // sides and back: windows follow the 4 m grid used by `house_window` in the shader
-    let win = |a: f32| (a / 4.0).fract();
-    for (fixed, along_z, out) in [(34.0f32, true, 1.0f32), (12.0, false, -1.0), (32.0, false, 1.0)] {
-        let (a0, a1) = if along_z { (12.0, 32.0) } else { (20.0, 34.0) };
-        let mut a: f32 = a0;
-        while a < a1 {
-            let k = (a / 4.0).floor();
-            let s = k * 4.0 + 1.2;
-            if s > a0 + 0.2 && s + 1.8 < a1 - 0.2 && win(s + 0.1) > 0.29 {
-                for y in [1.2f32, 3.4] {
-                    let (mn, mx) = if along_z {
-                        (Vec3::new(fixed.min(fixed + 0.18 * out), y - 0.08, s - 0.06), Vec3::new(fixed.max(fixed + 0.18 * out), y, s + 1.86))
-                    } else {
-                        (Vec3::new(s - 0.06, y - 0.08, fixed.min(fixed + 0.18 * out)), Vec3::new(s + 1.86, y, fixed.max(fixed + 0.18 * out)))
-                    };
-                    push_aabb(g, mn, mx, sill);
-                }
-            }
-            a += 4.0;
-        }
-    }
-    // gutters and downpipes along the eaves
-    for x in [19.45f32, 34.55] {
-        push_aabb(g, Vec3::new(x - 0.07, 5.36, 11.6), Vec3::new(x + 0.07, 5.5, 32.4), gutter);
-        for z in [11.75f32, 32.25] {
-            push_aabb(g, Vec3::new(x - 0.04, 0.0, z - 0.04), Vec3::new(x + 0.04, 5.4, z + 0.04), gutter);
-        }
-    }
-    for z in [3.7f32, 12.3] {
-        push_aabb(g, Vec3::new(19.8, 2.7, z - 0.06), Vec3::new(30.2, 2.82, z + 0.06), gutter);
-    }
-    // chimney with a cap and two pots
-    push_aabb(g, Vec3::new(27.0, 6.0, 25.0), Vec3::new(28.2, 9.8, 26.2), col([0.5, 0.25, 0.18], M_BRICK));
-    push_aabb(g, Vec3::new(26.9, 9.8, 24.9), Vec3::new(28.3, 9.95, 26.3), col([0.6, 0.6, 0.58], M_TRIM));
-    for z in [25.3f32, 25.9] {
-        push_cyl(g, Vec3::new(27.6, 9.95, z), Vec3::new(27.6, 10.35, z), 0.13, 0.11, 10, col([0.6, 0.35, 0.25], M_BRICK));
-    }
-    // porch: canopy, brackets, step
-    push_aabb(g, Vec3::new(18.9, 2.3, 20.5), Vec3::new(20.0, 2.42, 22.5), col([0.3, 0.3, 0.32], M_ROOF));
-    for z in [20.6f32, 22.4] {
-        push_aabb(g, Vec3::new(19.6, 1.9, z - 0.04), Vec3::new(20.0, 2.3, z + 0.04), sill);
-    }
-    push_aabb(g, Vec3::new(19.2, 0.0, 20.6), Vec3::new(20.0, 0.16, 22.4), col([0.6, 0.59, 0.56], M_TRIM));
-    // outdoor tap by the garage (hose reach is measured from here)
-    push_aabb(g, Vec3::new(19.88, 0.45, 12.95), Vec3::new(19.98, 0.6, 13.05), col([0.7, 0.55, 0.2], M_METAL));
-    // mailbox at the end of the driveway
-    push_aabb(g, Vec3::new(-0.6, 0.0, 12.6), Vec3::new(-0.52, 1.05, 12.68), col([0.3, 0.22, 0.15], M_WOOD));
-    push_aabb(g, Vec3::new(-0.75, 1.05, 12.5), Vec3::new(-0.35, 1.3, 12.8), col([0.15, 0.2, 0.15], M_METAL));
+    chunks.push(Chunk { start, count: fol.len() as u32 - start, c: Vec3::new(20.0, 0.3, 18.3), r: 6.6 });
 }
 
 fn neighbour_house(g: &mut Vec<V>, mn: Vec3, mx: Vec3, wall: [f32; 3], roof: [f32; 3]) {

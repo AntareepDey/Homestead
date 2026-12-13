@@ -41,29 +41,55 @@ const WALL: Vec2 = Vec2::new(0.0, -1.0);
 pub const CAR_X: (f32, f32) = (10.8, 15.32);
 pub const CAR_Z: (f32, f32) = (6.35, 8.2);
 pub const CAR_H: f32 = 1.3;
-pub const SURFS: [SurfDef; 18] = [
+pub const SURFS: [SurfDef; 17] = [
     sd("Driveway", v3(0., 0.01, 4.), v3(1., 0., 0.), v3(0., 0., 1.), 20., 8., v3(0., 1., 0.), S_CONCRETE, 50., Vec2::new(-0.012, 0.004)),
-    sd("Patio", v3(34., 0.02, 17.), v3(1., 0., 0.), v3(0., 0., 1.), 6., 14., v3(0., 1., 0.), S_STONE, 50., Vec2::new(0.015, 0.0)),
-    sd("Garage door", v3(19.98, 0., 5.), v3(0., 0., 1.), v3(0., 1., 0.), 6., 2.3, v3(-1., 0., 0.), S_DOOR, 50., WALL),
-    sd("House front", v3(19.98, 0., 12.), v3(0., 0., 1.), v3(0., 1., 0.), 20., 5.5, v3(-1., 0., 0.), S_FRONT, 50., WALL),
-    sd("Garage side wall", v3(20., 0., 3.98), v3(1., 0., 0.), v3(0., 1., 0.), 10., 2.8, v3(0., 0., -1.), S_RENDER, 50., WALL),
-    sd("House back wall", v3(34.02, 0., 32.), v3(0., 0., -1.), v3(0., 1., 0.), 20., 5.5, v3(1., 0., 0.), S_WALL, 30., WALL),
-    sd("House north wall", v3(34., 0., 11.98), v3(-1., 0., 0.), v3(0., 1., 0.), 14., 5.5, v3(0., 0., -1.), S_WALL, 30., WALL),
-    sd("House south wall", v3(20., 0., 32.02), v3(1., 0., 0.), v3(0., 1., 0.), 14., 5.5, v3(0., 0., 1.), S_WALL, 30., WALL),
+    sd("Patio", v3(39.5, 0.02, 8.), v3(1., 0., 0.), v3(0., 0., 1.), 6., 14., v3(0., 1., 0.), S_STONE, 50., Vec2::new(0.015, 0.0)),
+    // the house model's walls (indices 2..=7, see HOUSE_SURFS): not drawn as quads; the model's own faces
+    // that lie on each rectangle sample its grime (render.rs groups them, scene.wgsl fs_house)
+    sd("Garage door", v3(20.56, 0., 4.95), v3(0., 0., 1.), v3(0., 1., 0.), 6.1, 2.45, v3(-1., 0., 0.), S_DOOR, 50., WALL),
+    sd("House front", v3(20., 0., 0.5), v3(0., 0., 1.), v3(0., 1., 0.), 25., 7., v3(-1., 0., 0.), S_FRONT, 30., WALL),
+    sd("Garage side wall", v3(20., 0., 3.95), v3(1., 0., 0.), v3(0., 1., 0.), 7.6, 3.4, v3(0., 0., -1.), S_RENDER, 50., WALL),
+    sd("House back wall", v3(39.6, 0., 25.5), v3(0., 0., -1.), v3(0., 1., 0.), 25., 7., v3(1., 0., 0.), S_WALL, 25., WALL),
+    sd("House north wall", v3(40., 0., 7.), v3(-1., 0., 0.), v3(0., 1., 0.), 12.5, 7., v3(0., 0., -1.), S_WALL, 25., WALL),
+    sd("House south wall", v3(19.5, 0., 24.6), v3(1., 0., 0.), v3(0., 1., 0.), 20.5, 7., v3(0., 0., 1.), S_WALL, 25., WALL),
     sd("Shed front", v3(94.98, 0., 3.), v3(0., 0., 1.), v3(0., 1., 0.), 6., 2.6, v3(-1., 0., 0.), S_CLAD, 30., WALL),
     sd("Shed side", v3(95., 0., 9.02), v3(1., 0., 0.), v3(0., 1., 0.), 6., 2.6, v3(0., 0., 1.), S_CLAD, 30., WALL),
     sd("Greenhouse west glass", v3(61.98, 0., 13.), v3(0., 0., -1.), v3(0., 1., 0.), 10., 3., v3(-1., 0., 0.), S_GLASS, 20., WALL),
     sd("Greenhouse north glass", v3(62., 0., 13.02), v3(1., 0., 0.), v3(0., 1., 0.), 14., 3., v3(0., 0., 1.), S_GLASS, 20., WALL),
     sd("Greenhouse east glass", v3(76.02, 0., 3.), v3(0., 0., 1.), v3(0., 1., 0.), 10., 3., v3(1., 0., 0.), S_GLASS, 20., WALL),
     sd("Greenhouse south glass", v3(76., 0., 2.98), v3(-1., 0., 0.), v3(0., 1., 0.), 14., 3., v3(0., 0., -1.), S_GLASS, 20., WALL),
-    sd("Deck", v3(40.05, 0.3, 20.), v3(1., 0., 0.), v3(0., 0., 1.), 4., 8., v3(0., 1., 0.), S_DECK, 40., Vec2::new(0.01, 0.0)),
     sd("Garden fence", v3(56., 0., 0.45), v3(1., 0., 0.), v3(0., 1., 0.), 14., 1.8, v3(0., 0., 1.), S_CLAD, 30., WALL),
     sd("Porsche 911", v3(CAR_X.0, 0., CAR_Z.0), v3(1., 0., 0.), v3(0., 1., 0.), CAR_X.1 - CAR_X.0, 2.0 * CAR_H + (CAR_Z.1 - CAR_Z.0), v3(0., 1., 0.), S_CAR, 40., FLAT),
-    sd("Patio table", v3(36.58, 0.745, 23.38), v3(1., 0., 0.), v3(0., 0., 1.), 1.24, 1.24, v3(0., 1., 0.), S_TEAK, 50., FLAT),
+    sd("Patio table", v3(42.5 - 0.62, 0.745, 15. - 0.62), v3(1., 0., 0.), v3(0., 0., 1.), 1.24, 1.24, v3(0., 1., 0.), S_TEAK, 50., FLAT),
 ];
+/// The house walls: (surface, depth allowed behind the plane, in front of it), in priority order (the doors
+/// before the facade they are set into). The facade rectangles project every setback (garage, bay, porch) onto
+/// one plane, so a wall's texels are shared only with interior faces nobody sees.
+pub const HOUSE_SURFS: [(usize, f32, f32); 6] = [(2, 0.25, 0.25), (4, 0.4, 0.4), (3, 4.6, 0.5), (5, 12.6, 0.4), (6, 1.2, 1.5), (7, 1.2, 1.4)];
+pub fn is_house_surf(si: usize) -> bool {
+    (2..=7).contains(&si)
+}
+/// Surfaces the washer cleans and that gather grime. Off for the house walls and garage door and for the
+/// greenhouse glass (design call: washing whole buildings eats too much play time). They stay clean, the spray
+/// just runs off them. Return `true` here to bring washing them back; rendering and the nozzle path still work.
+pub fn washable(si: usize) -> bool {
+    !is_house_surf(si) && !(10..=13).contains(&si)
+}
+/// Which washable house wall a face of the model (centroid `c`, unit normal `n`) belongs to, if any.
+pub fn house_surf(c: Vec3, n: Vec3) -> Option<usize> {
+    let on = |&&(si, behind, front): &&(usize, f32, f32)| {
+        let d = &SURFS[si];
+        let q = c - d.o;
+        let off = q.dot(d.n); // + in front of the plane, - behind it
+        n.dot(d.n) > 0.7 && off > -behind && off < front && (0.0..=d.w).contains(&q.dot(d.u)) && (-0.1..=d.h).contains(&q.dot(d.v))
+    };
+    HOUSE_SURFS.iter().find(on).map(|t| t.0)
+}
 pub const SI_DRIVEWAY: usize = 0;
-pub const SI_CAR: usize = 16;
-pub const SI_TABLE: usize = 17;
+pub const SI_CAR: usize = 15;
+pub const SI_TABLE: usize = 16;
+/// Saves before the timber deck was removed had a "Deck" surface at this index (sim.rs load drops it).
+pub const SI_OLD_DECK: usize = 14;
 pub fn is_floor(si: usize) -> bool {
     SURFS[si].n.y > 0.5 && si != SI_CAR
 }
@@ -97,6 +123,9 @@ pub fn damage_strength(si: usize, v: f32) -> f32 {
 }
 /// Daily grime build-up (dirt, organic, stain, mineral) from shade, height, cars and exposure.
 pub fn grime_rates(seed: u64, si: usize, u: f32, v: f32) -> [f32; 4] {
+    if !washable(si) {
+        return [0.0; 4];
+    }
     let d = &SURFS[si];
     let wall = d.n.y.abs() < 0.5;
     let n = if wall {
@@ -119,8 +148,7 @@ pub fn grime_rates(seed: u64, si: usize, u: f32, v: f32) -> [f32; 4] {
             3 => 0.4,
             4 => 2.0,
             10..=13 => 1.4, // greenhouse glass: algae film in the humid air
-            14 => 1.8,
-            15 => 1.6,
+            14 => 1.6, // garden fence
             SI_CAR => 0.15,
             SI_TABLE => 0.8,
             _ => 0.6,
@@ -298,6 +326,9 @@ pub struct Jet {
 /// Stamp one footprint: Δgrime = -k · max(0, P - threshold) · dt, chemistry, damage above material
 /// strength, and water + loosened dirt into the runoff grid.
 pub fn stamp(s: &mut Surface, si: usize, u: f32, v: f32, j: &Jet) {
+    if !washable(si) {
+        return;
+    }
     let dens = s.density;
     let (cu, cv, rt) = (u * dens, v * dens, (j.r * dens).max(0.7));
     let (u0, u1) = (((cu - rt).floor().max(0.0)) as usize, ((cu + rt).ceil() as usize).min(s.nu));
@@ -724,4 +755,43 @@ impl Hose {
 
 pub fn solid_boxes() -> &'static [Bx] {
     BOXES
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    /// The baked model (web/assets/house.bin) has faces on every washable house wall, the garage door rectangle
+    /// catches the wooden doors, and every interaction point and the spawn stay outside the house's collision.
+    #[test]
+    fn house_model_walls_and_layout() {
+        let bin = include_bytes!("../web/assets/house.bin");
+        let rd = |o: usize| u32::from_le_bytes(bin[o..o + 4].try_into().unwrap()) as usize;
+        let (nv, ni0, isz) = (rd(0), rd(4), rd(12));
+        let (vmin, vext) = (Vec3::new(18.0, -0.5, -1.0), Vec3::new(24.0, 13.0, 28.0)); // render.rs HOUSE_MIN/EXT
+        let vert = |i: usize| {
+            let q = &bin[16 + i * 20..];
+            let u = |k: usize| u16::from_le_bytes([q[k * 2], q[k * 2 + 1]]);
+            (vmin + Vec3::new(u(0) as f32, u(1) as f32, u(2) as f32) / 65535.0 * vext, u(3))
+        };
+        let ib = &bin[16 + nv * 20..];
+        let idx = |k: usize| if isz == 4 { u32::from_le_bytes(ib[k * 4..k * 4 + 4].try_into().unwrap()) as usize } else { u16::from_le_bytes([ib[k * 2], ib[k * 2 + 1]]) as usize };
+        let mut count = [0usize; 8];
+        let mut door_wood = 0;
+        for t in (0..ni0).step_by(3) {
+            let [(a, ma), (b, _), (c, _)] = [vert(idx(t)), vert(idx(t + 1)), vert(idx(t + 2))];
+            if let Some(si) = house_surf((a + b + c) / 3.0, (b - a).cross(c - a).normalize_or_zero()) {
+                count[si] += 1;
+                door_wood += (si == 2 && ma == 7) as usize;
+            }
+        }
+        println!("faces per house wall {:?}, wooden of the door's {}", &count[2..], door_wood);
+        assert!(count[2..].iter().all(|&n| n > 40), "every house wall gets faces: {count:?}");
+        assert!(door_wood * 2 > count[2], "the garage door rectangle is mostly the wooden doors");
+        let solid = |p: glam::Vec2| BOXES.iter().filter(|b| b.solid).any(|b| p.x > b.min.x - 0.25 && p.x < b.max.x + 0.25 && p.y > b.min.z - 0.25 && p.y < b.max.z + 0.25);
+        use crate::game::*;
+        use crate::sim::{DOOR, GARAGE};
+        for (name, p) in [("door", DOOR), ("garage", GARAGE), ("bench", BENCH), ("panel", PANEL), ("fridge", FRIDGE), ("bowls", BOWLS), ("porch", PORCH), ("spawn", glam::Vec2::new(-1.0, 18.6))] {
+            assert!(!solid(p), "{name} at {p:?} is inside the house");
+        }
+    }
 }

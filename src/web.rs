@@ -862,6 +862,10 @@ impl Game {
     pub fn set_dog_assets(&mut self, bin: &[u8], albedo: &[u8], normal: &[u8], size: u32) {
         self.gpu.set_dog_assets(bin, albedo, normal, size);
     }
+    /// The house's mesh and texture atlases (tools/housebake), fetched and decoded by the worker.
+    pub fn set_house_assets(&mut self, bin: &[u8], albedo: &[u8], normal: &[u8], size: u32) {
+        self.gpu.set_house_assets(bin, albedo, normal, size);
+    }
     /// Dev: place and pose the dog (photos and checks). state indexes life::DOG_STATES.
     /// `to` (optional [x, z]) sends it walking there, for watching the gait.
     pub fn dev_dog(&mut self, x: f32, z: f32, yaw: f32, state: u8, to: Option<Vec<f32>>) {
