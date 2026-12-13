@@ -37,7 +37,8 @@ const fn sd(name: &'static str, o: Vec3, u: Vec3, v: Vec3, w: f32, h: f32, n: Ve
 }
 const FLAT: Vec2 = Vec2::new(0.0, 0.0);
 const WALL: Vec2 = Vec2::new(0.0, -1.0);
-/// The car the washer can reach: a Porsche 911 parked nose-in on the driveway.
+/// The car the washer can reach: a Porsche 718 Cayman GT4 (tools/carbake) parked nose-in on the driveway. The
+/// paint atlas is a box mapping (car_uv) over this box; the mirrors stand a few cm outside it and clamp to its edge.
 pub const CAR_X: (f32, f32) = (10.8, 15.32);
 pub const CAR_Z: (f32, f32) = (6.35, 8.2);
 pub const CAR_H: f32 = 1.3;
@@ -59,7 +60,7 @@ pub const SURFS: [SurfDef; 17] = [
     sd("Greenhouse east glass", v3(76.02, 0., 3.), v3(0., 0., 1.), v3(0., 1., 0.), 10., 3., v3(1., 0., 0.), S_GLASS, 20., WALL),
     sd("Greenhouse south glass", v3(76., 0., 2.98), v3(-1., 0., 0.), v3(0., 1., 0.), 14., 3., v3(0., 0., -1.), S_GLASS, 20., WALL),
     sd("Garden fence", v3(56., 0., 0.45), v3(1., 0., 0.), v3(0., 1., 0.), 14., 1.8, v3(0., 0., 1.), S_CLAD, 30., WALL),
-    sd("Porsche 911", v3(CAR_X.0, 0., CAR_Z.0), v3(1., 0., 0.), v3(0., 1., 0.), CAR_X.1 - CAR_X.0, 2.0 * CAR_H + (CAR_Z.1 - CAR_Z.0), v3(0., 1., 0.), S_CAR, 40., FLAT),
+    sd("Porsche Cayman", v3(CAR_X.0, 0., CAR_Z.0), v3(1., 0., 0.), v3(0., 1., 0.), CAR_X.1 - CAR_X.0, 2.0 * CAR_H + (CAR_Z.1 - CAR_Z.0), v3(0., 1., 0.), S_CAR, 40., FLAT),
     sd("Patio table", v3(42.5 - 0.62, 0.745, 15. - 0.62), v3(1., 0., 0.), v3(0., 0., 1.), 1.24, 1.24, v3(0., 1., 0.), S_TEAK, 50., FLAT),
 ];
 /// The house walls: (surface, depth allowed behind the plane, in front of it), in priority order (the doors
@@ -155,9 +156,9 @@ pub fn grime_rates(seed: u64, si: usize, u: f32, v: f32) -> [f32; 4] {
         };
     let mut r = [0.004 * (0.6 + 0.8 * n), 0.002 * shade * (0.5 + n), 0.0, 0.0];
     if si == SI_DRIVEWAY {
-        // oil drips under the 911's engine (rear, toward the street) and its tyre tracks
+        // oil drips under the Cayman's mid engine (rear, toward the street) and its tyre tracks
         let cy = (CAR_Z.0 + CAR_Z.1) * 0.5 - 4.0;
-        let ex = CAR_X.0 + 0.6;
+        let ex = CAR_X.0 + 1.3;
         let dd = ((u - ex) / 0.55).powi(2) + ((v - cy) / 0.4).powi(2);
         if dd < 1.0 {
             r[2] += 0.012 * (1.0 - dd) * (0.5 + n);
@@ -762,6 +763,28 @@ mod tests {
     use super::*;
     /// The baked model (web/assets/house.bin) has faces on every washable house wall, the garage door rectangle
     /// catches the wooden doors, and every interaction point and the spawn stay outside the house's collision.
+    #[test]
+    fn car_model_fills_the_wash_box() {
+        let bin = include_bytes!("../web/assets/car.bin");
+        let rd = |o: usize| u32::from_le_bytes(bin[o..o + 4].try_into().unwrap()) as usize;
+        let (nv, n0, ng) = (rd(0), rd(4), rd(8));
+        let (vmin, vext) = (Vec3::new(10.5, -0.05, 6.0), Vec3::new(5.2, 1.4, 2.6)); // tools/carbake QMIN/QEXT
+        let (mut lo, mut hi) = (Vec3::MAX, Vec3::MIN);
+        let mut paint_out = 0;
+        for i in 0..nv {
+            let q = &bin[16 + i * 20..];
+            let u = |k: usize| u16::from_le_bytes([q[k * 2], q[k * 2 + 1]]);
+            let p = vmin + Vec3::new(u(0) as f32, u(1) as f32, u(2) as f32) / 65535.0 * vext;
+            (lo, hi) = (lo.min(p), hi.max(p));
+            let inside = p.x >= CAR_X.0 - 0.01 && p.x <= CAR_X.1 + 0.01 && p.z >= CAR_Z.0 - 0.01 && p.z <= CAR_Z.1 + 0.01 && p.y <= CAR_H + 0.01;
+            paint_out += (u(3) & 255 == 0 && !inside) as usize;
+        }
+        println!("car bbox {lo:?} .. {hi:?}, {} opaque + {} glass tris, paint vertices outside the atlas box {paint_out}", n0 / 3, ng / 3);
+        assert!(lo.y.abs() < 0.005, "tyres stand on the driveway");
+        assert!(hi.y > CAR_H - 0.05 && hi.y < CAR_H + 0.01, "roof at the box height");
+        assert!(paint_out * 100 < nv, "the paint maps into the wash atlas (mirrors may poke a few cm out)");
+        assert!(ng > 0 && n0 / 3 < 200_000, "glass baked and LOD0 within budget");
+    }
     #[test]
     fn house_model_walls_and_layout() {
         let bin = include_bytes!("../web/assets/house.bin");

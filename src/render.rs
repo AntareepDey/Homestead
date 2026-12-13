@@ -203,6 +203,21 @@ const HOUSE_R: f32 = 17.5;
 const HOUSE_MIN: Vec3 = Vec3::new(18.0, -0.5, -1.0);
 const HOUSE_EXT: Vec3 = Vec3::new(24.0, 13.0, 28.0);
 
+/// The car (tools/carbake): one quantized mesh with LOD0 (cabin included), its glass (drawn blended, last) and
+/// LOD1 (exterior shell: distance and shadows), plus the five material texture arrays.
+struct CarGpu {
+    vb: wgpu::Buffer,
+    ib: wgpu::Buffer,
+    lod0: std::ops::Range<u32>,
+    glass: std::ops::Range<u32>,
+    lod1: std::ops::Range<u32>,
+    g: wgpu::BindGroup,
+}
+const CAR_C: Vec3 = Vec3::new(13.06, 0.65, 7.275);
+const CAR_R: f32 = 2.5;
+/// LOD0 inside this camera distance (m); beyond it the shell and opaque glass
+const CAR_LOD_DIST: f32 = 11.0;
+
 /// RGBA8 image (`layers` square layers stacked vertically) plus its box-filtered mip chain, layer-major.
 fn mip_chain(data: &[u8], size: u32, layers: u32) -> Vec<u8> {
     let mut all = Vec::with_capacity(data.len() * 4 / 3 + 64);
@@ -250,7 +265,7 @@ pub struct Gpu {
     queue: wgpu::Queue,
     config: wgpu::SurfaceConfiguration,
     pub quality: u32,
-    /// Dev: bit mask of passes to skip (profiling). 1 grass, 2 shadows, 4 leaves, 8 static meshes, 16 ao, 32 composite, 64 bloom, 128 taa, 256 cull, 512 sky, 1024 house
+    /// Dev: bit mask of passes to skip (profiling). 1 grass, 2 shadows, 4 leaves, 8 static meshes, 16 ao, 32 composite, 64 bloom, 128 taa, 256 cull, 512 sky, 1024 house, 2048 car
     pub skip: u32,
     frame: u64,
     /// GPU timestamp profiler (when the adapter exposes timestamp-query)
@@ -312,6 +327,12 @@ pub struct Gpu {
     p_nz_house: wgpu::RenderPipeline,
     /// surface bind group for house faces that are not on a washable wall (S.size = 0: no grime)
     g_nosurf: wgpu::BindGroup,
+    /// the car model, once the worker has fetched its assets
+    car: Option<CarGpu>,
+    p_car: wgpu::RenderPipeline,
+    p_car_glass: wgpu::RenderPipeline,
+    p_sh_car: wgpu::RenderPipeline,
+    p_nz_car: wgpu::RenderPipeline,
     sampler: wgpu::Sampler,
     g_scene: wgpu::BindGroup,
     g_atmo: wgpu::BindGroup,
@@ -628,7 +649,18 @@ impl Gpu {
         let back = Some(wgpu::Face::Back);
         let p_house = rp_c(Pd { m: &sm, vs: "vs_house", fs: Some("fs_house"), layout: &lay(&[&bgl_scene, &bgl_surf, &bgl_house]), vb: Some(v_house.clone()), strip: false, targets: main_t(), depth: msd, samples: MSAA, a2c: false }, back);
         let v_house_pos = wgpu::VertexBufferLayout { array_stride: 20, step_mode: wgpu::VertexStepMode::Vertex, attributes: &wgpu::vertex_attr_array![0 => Uint16x4] };
-        let p_sh_house = rp(Pd { m: &sm, vs: "vs_shadow_house", fs: None, layout: &l_sg, vb: Some(v_house_pos), strip: false, targets: vec![], depth: sh_d, samples: 1, a2c: false });
+        let p_sh_house = rp(Pd { m: &sm, vs: "vs_shadow_house", fs: None, layout: &l_sg, vb: Some(v_house_pos.clone()), strip: false, targets: vec![], depth: sh_d, samples: 1, a2c: false });
+        // car: u16 position + material | octahedral snorm16 normal | f32 uv (20 B); textures share the house layout
+        let v_car = wgpu::VertexBufferLayout { array_stride: 20, step_mode: wgpu::VertexStepMode::Vertex, attributes: &wgpu::vertex_attr_array![0 => Uint16x4, 1 => Snorm16x2, 2 => Float32x2] };
+        let l_car = lay(&[&bgl_scene, &bgl_surf, &bgl_house]);
+        let p_car = rp_c(Pd { m: &sm, vs: "vs_car", fs: Some("fs_car"), layout: &l_car, vb: Some(v_car.clone()), strip: false, targets: main_t(), depth: msd, samples: MSAA, a2c: false }, back);
+        // glass: premultiplied over the cabin; writes depth and G-buffer so the composite reflects off the pane
+        let premul = wgpu::BlendState {
+            color: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha, operation: wgpu::BlendOperation::Add },
+            alpha: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha, operation: wgpu::BlendOperation::Add },
+        };
+        let p_car_glass = rp_c(Pd { m: &sm, vs: "vs_car", fs: Some("fs_car_glass"), layout: &l_car, vb: Some(v_car.clone()), strip: false, targets: vec![ct(HDR, Some(premul)), ct(HDR, None), ct(HDR, None)], depth: msd, samples: MSAA, a2c: false }, back);
+        let p_sh_car = rp(Pd { m: &sm, vs: "vs_shadow_car", fs: None, layout: &l_sg, vb: Some(v_house_pos), strip: false, targets: vec![], depth: sh_d, samples: 1, a2c: false });
         let p_sh_mesh = rp(Pd { m: &sm, vs: "vs_shadow_mesh", fs: None, layout: &l_sg, vb: Some(v_mesh.clone()), strip: false, targets: vec![], depth: sh_d, samples: 1, a2c: false });
         let p_sh_leaf = rp(Pd { m: &sm, vs: "vs_shadow_leaf", fs: Some("fs_shadow_leaf"), layout: &l_sg, vb: Some(v_leaf.clone()), strip: false, targets: vec![], depth: sh_d, samples: 1, a2c: false });
         let p_sh_grass = rp(Pd { m: &sm, vs: "vs_grass_shadow", fs: None, layout: &l_sg_grass, vb: None, strip: true, targets: vec![], depth: sh_d, samples: 1, a2c: false });
@@ -649,6 +681,7 @@ impl Gpu {
         let p_nz_surf = rp(Pd { m: &sm, vs: "vs_surf", fs: Some("fs_nz_surf"), layout: &l_surf, vb: None, strip: false, targets: nz_t(), depth: msd, samples: 1, a2c: false });
         let p_nz_mesh = rp(Pd { m: &sm, vs: "vs_mesh", fs: Some("fs_nz_mesh"), layout: &l_scene, vb: Some(v_mesh.clone()), strip: false, targets: nz_t(), depth: msd, samples: 1, a2c: false });
         let p_nz_house = rp_c(Pd { m: &sm, vs: "vs_house", fs: Some("fs_nz_house"), layout: &l_surf, vb: Some(v_house), strip: false, targets: nz_t(), depth: msd, samples: 1, a2c: false }, back);
+        let p_nz_car = rp_c(Pd { m: &sm, vs: "vs_car", fs: Some("fs_nz_car"), layout: &l_scene, vb: Some(v_car), strip: false, targets: nz_t(), depth: msd, samples: 1, a2c: false }, back);
         let p_nz_ground = rp(Pd { m: &sm, vs: "vs_ground", fs: Some("fs_nz_ground"), layout: &l_scene, vb: None, strip: false, targets: nz_t(), depth: msd, samples: 1, a2c: false });
         let p_cull = cp(&sm, "cs_grass", &lay(&[&bgl_cull0, &bgl_cull1]));
         let p_sh = cp(&sm, "cs_sh", &lay(&[&bgl_shc]));
@@ -845,6 +878,11 @@ impl Gpu {
             p_sh_house,
             p_nz_house,
             g_nosurf,
+            car: None,
+            p_car,
+            p_car_glass,
+            p_sh_car,
+            p_nz_car,
             sampler,
             g_scene,
             g_atmo,
@@ -1091,18 +1129,24 @@ impl Gpu {
         all.extend((lod1_at..lod1_at + ni1).map(read));
         let vb = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("house"), contents: verts, usage: wgpu::BufferUsages::VERTEX });
         let ib = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("house idx"), contents: bytemuck::cast_slice(&all), usage: wgpu::BufferUsages::INDEX });
+        let g = self.model_textures(albedo, normal, size, "house");
+        self.house = Some(HouseGpu { vb, ib, groups, lod1, g });
+    }
+    /// Bind group of a baked model's two texture arrays (`size`-square RGBA8 layers stacked vertically: sRGB albedo,
+    /// and normal xy + roughness), with full mip chains and a trilinear anisotropic repeat sampler.
+    fn model_textures(&self, albedo: &[u8], normal: &[u8], size: u32, label: &str) -> wgpu::BindGroup {
         let layers = (albedo.len() / (size * size * 4) as usize) as u32;
-        let tex = |data: &[u8], format, label| {
+        let tex = |data: &[u8]| {
             let t = self.device.create_texture_with_data(
                 &self.queue,
-                &wgpu::TextureDescriptor { label: Some(label), size: wgpu::Extent3d { width: size, height: size, depth_or_array_layers: layers }, mip_level_count: size.ilog2() + 1, sample_count: 1, dimension: wgpu::TextureDimension::D2, format, usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST, view_formats: &[], texture_binding_view_dimension: None },
+                &wgpu::TextureDescriptor { label: Some(label), size: wgpu::Extent3d { width: size, height: size, depth_or_array_layers: layers }, mip_level_count: size.ilog2() + 1, sample_count: 1, dimension: wgpu::TextureDimension::D2, format: wgpu::TextureFormat::Rgba8Unorm, usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST, view_formats: &[], texture_binding_view_dimension: None },
                 wgpu::util::TextureDataOrder::LayerMajor,
                 &mip_chain(data, size, layers),
             );
             t.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() })
         };
-        let (ta, tn) = (tex(albedo, wgpu::TextureFormat::Rgba8Unorm, "house albedo"), tex(normal, wgpu::TextureFormat::Rgba8Unorm, "house normal"));
-        // trilinear + anisotropic: siding and shingles are seen at grazing angles
+        let (ta, tn) = (tex(albedo), tex(normal));
+        // trilinear + anisotropic: siding, shingles and tyre walls are seen at grazing angles
         let samp = self.device.create_sampler(&wgpu::SamplerDescriptor {
             address_mode_u: wgpu::AddressMode::Repeat,
             address_mode_v: wgpu::AddressMode::Repeat,
@@ -1112,12 +1156,35 @@ impl Gpu {
             anisotropy_clamp: 8,
             ..Default::default()
         });
-        let g = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("house"),
+        self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some(label),
             layout: &self.bgl_house,
             entries: &[bge(33, wgpu::BindingResource::TextureView(&ta)), bge(34, wgpu::BindingResource::TextureView(&tn)), bge(35, wgpu::BindingResource::Sampler(&samp))],
-        });
-        self.house = Some(HouseGpu { vb, ib, groups, lod1, g });
+        })
+    }
+    /// The car's assets, fetched by the worker: car.bin (tools/carbake: header nv, n opaque, n glass, n lod1;
+    /// 20 B vertices; u32 indices) and its texture arrays.
+    pub fn set_car_assets(&mut self, bin: &[u8], albedo: &[u8], normal: &[u8], size: u32) {
+        let rd = |o: usize| u32::from_le_bytes(bin[o..o + 4].try_into().unwrap());
+        let (nv, n0, ng, n1) = (rd(0), rd(4), rd(8), rd(12));
+        let verts = &bin[16..16 + nv as usize * 20];
+        let ib = &bin[16 + nv as usize * 20..][..(n0 + ng + n1) as usize * 4];
+        let vb = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("car"), contents: verts, usage: wgpu::BufferUsages::VERTEX });
+        let ib = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("car idx"), contents: ib, usage: wgpu::BufferUsages::INDEX });
+        let g = self.model_textures(albedo, normal, size, "car");
+        self.car = Some(CarGpu { vb, ib, lod0: 0..n0, glass: n0..n0 + ng, lod1: n0 + ng..n0 + ng + n1, g });
+    }
+    /// Draw the car: `glass` false = the opaque body (LOD by camera distance), true = the panes (blended, last).
+    fn draw_car(&self, p: &mut wgpu::RenderPass<'_>, pipe: &wgpu::RenderPipeline, cam: Vec3, glass: bool) {
+        let Some(c) = &self.car else { return };
+        let far = cam.distance(CAR_C) > CAR_LOD_DIST;
+        p.set_pipeline(pipe);
+        p.set_bind_group(1, &self.g_nosurf, &[]);
+        p.set_bind_group(2, &c.g, &[]);
+        p.set_vertex_buffer(0, c.vb.slice(..));
+        p.set_index_buffer(c.ib.slice(..), wgpu::IndexFormat::Uint32);
+        let inst = far as u32; // vs_car passes the far flag to the shaders through the instance index
+        p.draw_indexed(if glass { c.glass.clone() } else if far { c.lod1.clone() } else { c.lod0.clone() }, 0, inst..inst + 1);
     }
     /// Draw the house's LOD0 groups, each with its wall's surface bind group (main and nozzle passes).
     fn draw_house(&self, p: &mut wgpu::RenderPass<'_>, pipe: &wgpu::RenderPipeline, textures: bool) {
@@ -1265,6 +1332,12 @@ impl Gpu {
                 p.set_index_buffer(h.ib.slice(..), wgpu::IndexFormat::Uint32);
                 p.draw_indexed(h.lod1.clone(), 0, 0..1);
             }
+            if let Some(c) = self.car.as_ref().filter(|_| sk & 2048 == 0 && !visible_ranges(&[Chunk { start: 0, count: 1, c: CAR_C, r: CAR_R }], cm, Some(if ci == 0 { u.misc[0] } else { u.misc[1] })).is_empty()) {
+                p.set_pipeline(&self.p_sh_car);
+                p.set_vertex_buffer(0, c.vb.slice(..));
+                p.set_index_buffer(c.ib.slice(..), wgpu::IndexFormat::Uint32);
+                p.draw_indexed(c.lod1.clone(), 0, 0..1);
+            }
             p.set_pipeline(&self.p_sh_leaf);
             p.set_vertex_buffer(0, self.leaf_vb.slice(..));
             let cm = glam::Mat4::from_cols_array_2d(if ci == 0 { &cascades[0] } else { &self.c1_mat });
@@ -1303,6 +1376,11 @@ impl Gpu {
             if sk & 1024 == 0 && !visible_ranges(&[Chunk { start: 0, count: 1, c: HOUSE_C, r: HOUSE_R }], glam::Mat4::from_cols_array_2d(&u.vp), None).is_empty() {
                 self.draw_house(&mut p, &self.p_house, true);
             }
+            let cam = Vec3::new(u.cam[0], u.cam[1], u.cam[2]);
+            let car_vis = sk & 2048 == 0 && !visible_ranges(&[Chunk { start: 0, count: 1, c: CAR_C, r: CAR_R }], glam::Mat4::from_cols_array_2d(&u.vp), None).is_empty();
+            if car_vis {
+                self.draw_car(&mut p, &self.p_car, cam, false);
+            }
             if let Some((lod, shells)) = self.dog_draw {
                 self.draw_dog(&mut p, &self.p_dog, lod, 1);
                 if shells > 0 {
@@ -1333,6 +1411,9 @@ impl Gpu {
             if sk & 512 == 0 {
                 p.set_pipeline(&self.p_sky);
                 p.draw(0..3, 0..1);
+            }
+            if car_vis {
+                self.draw_car(&mut p, &self.p_car_glass, cam, true); // over everything seen through both panes
             }
             if nb > 0 {
                 p.set_pipeline(&self.p_blend);
@@ -1368,6 +1449,14 @@ impl Gpu {
                 p.draw(0..6, 0..1);
             }
             self.draw_house(&mut p, &self.p_nz_house, false);
+            if let Some(c) = &self.car {
+                // exterior shell and glass are what the jet reaches
+                p.set_pipeline(&self.p_nz_car);
+                p.set_vertex_buffer(0, c.vb.slice(..));
+                p.set_index_buffer(c.ib.slice(..), wgpu::IndexFormat::Uint32);
+                p.draw_indexed(c.lod1.clone(), 0, 0..1);
+                p.draw_indexed(c.glass.clone(), 0, 0..1);
+            }
             p.set_pipeline(&self.p_nz_ground);
             p.draw(0..6, 0..1);
             drop(p);

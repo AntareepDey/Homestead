@@ -1,0 +1,15 @@
+[package]
+name = "carbake"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# Offline asset tool: Models/Car (Blender 2.93 OBJ, 1.47M tris, metres, Y up) -> web/assets/car.bin + texture arrays
+[dependencies]
+meshopt = "0.7"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+glam = "0.34"
+rayon = "1"
+
+[profile.release]
+opt-level = 3

@@ -4,7 +4,6 @@ pub mod weather;
 pub mod wash;
 pub mod env;
 pub mod mesh;
-pub mod porsche;
 pub mod soil;
 pub mod workshop;
 pub mod garden;

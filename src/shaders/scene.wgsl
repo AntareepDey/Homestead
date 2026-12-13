@@ -17,7 +17,7 @@ struct Cascade { vp: mat4x4<f32> };
 @group(0) @binding(22) var car_aux: texture_2d<f32>;
 @group(0) @binding(23) var snow_tex: texture_2d<f32>;   // cm / 64 per 10 cm cell
 @group(0) @binding(24) var leaf_tex: texture_2d<f32>;   // litter density / 1.5
-@group(0) @binding(26) var car_water: texture_2d<f32>;  // the 911's film (r = sqrt mm) and dew
+@group(0) @binding(26) var car_water: texture_2d<f32>;  // the car's film (r = sqrt mm) and dew
 
 fn wind_dir() -> vec2<f32> { return u.wind.xy; }
 /// Snow depth in cm at a ground position (lot grid; the lot-wide mean outside it).
@@ -831,9 +831,9 @@ fn shade_mesh(in: MOut) -> FOut {
   } else if abs(mat - 2.0) < 0.5 { // weathered timber
     c *= (0.8 + 0.35 * vnoise(vec2(uv.x * 0.6, uv.y * 40.0))) * (1.0 - 0.45 * line(uv.y, 0.15, 0.006));
     rough = 0.8;
-  } else if abs(mat - 3.0) < 0.5 { // glass: cars, greenhouse, lights
+  } else if abs(mat - 3.0) < 0.5 { // glass: greenhouse, lights
     rough = 0.03; glass = true;
-    let fr = frost_at(0.0, false) * sat(n.y + 0.6); // windscreens rime over on cold clear nights
+    let fr = frost_at(0.0, false) * sat(n.y + 0.6); // panes rime over on cold clear nights
     if fr > 0.3 { glass = false; c = frosty(vec3(0.3), fr, wp); rough = 0.6; }
   } else if abs(mat - 4.0) < 0.5 { // distant tree crowns: leafy, ragged outline (dithered for TAA)
     let rim = 1.0 - abs(dot(normalize(in.n), normalize(u.cam.xyz - wp)));
@@ -844,31 +844,8 @@ fn shade_mesh(in: MOut) -> FOut {
     c *= 0.55 + 0.9 * lf;
     n = normalize(n + (vec3(vnoise(wp.xy * 2.0), vnoise(wp.yz * 2.0), vnoise(wp.zx * 2.0)) - 0.5) * 1.4);
     ao = 0.6 + 0.4 * lf; rough = 0.8;
-  } else if abs(mat - 5.0) < 0.5 { // car paint, clearcoat handled by the reflection pass
+  } else if abs(mat - 5.0) < 0.5 { // gloss paint (bins), clearcoat handled by the reflection pass
     rough = 0.18;
-    if wp.x > 10.7 && wp.x < 15.42 && wp.z > 6.25 && wp.z < 8.3 && wp.y < 1.35 {
-      let cuv = car_uv(wp, normalize(in.n)) / vec2(4.52, 2.0 * 1.3 + 1.85);
-      let g = textureSampleLevel(car_grime, samp, cuv, 0.0);
-      let ad = vec2<i32>(cuv * vec2<f32>(textureDimensions(car_aux)));
-      let a = textureLoad(car_aux, clamp(ad, vec2(0), vec2<i32>(textureDimensions(car_aux)) - 1), 0);
-      c = mix(c, vec3(0.42, 0.36, 0.27), g.r * 0.8);   // road film and dust
-      c = mix(c, vec3(0.12, 0.15, 0.06), g.g * 0.6);   // green tree sap / algae
-      c = mix(c, vec3(0.05, 0.04, 0.03), g.b * 0.7);   // bird lime, tar spots
-      c = mix(c, c * 0.6 + vec3(0.25), sat(a.r * 2.0)); // clearcoat stripped to primer by the jet
-      rough = mix(rough, 0.8, max(g.r, sat(a.r * 2.0)));
-      c = chem_film(c, a.a, u.grass.z - a.b, cuv * 40.0, &rough);
-      // water beads on the wax: a film or morning dew breaks into droplets that sparkle
-      let cw = textureSampleLevel(car_water, samp, cuv, 0.0);
-      let cfilm = cw.r * cw.r;
-      if cfilm > 0.003 {
-        let bead = step(0.55, vnoise(wp.xz * 140.0 + wp.y * 90.0));
-        let k = smoothstep(0.003, 0.05, cfilm);
-        c *= 1.0 - 0.15 * k;
-        rough = mix(rough, 0.03, k * (0.4 + 0.6 * bead));
-        c = mix(c, c * 0.7 + vec3(0.12), k * bead * 0.35);
-      }
-      c = mix(c, vec3(0.75, 0.74, 0.7), g.a * 0.5); // dried water spots
-    }
   } else if abs(mat - 6.0) < 0.5 { rough = 0.92;
   } else if abs(mat - 7.0) < 0.5 { c *= 0.6 + 0.6 * fbm(uv * 6.0); rough = 0.9; ao = 0.4;
   } else if abs(mat - 8.0) < 0.5 { // bark ridges
@@ -1175,14 +1152,14 @@ fn house_room(wp: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
 }
 // house material ids (tools/housebake mat_id): 0 stone, 1 white trim, 2 light metal roofs, 3 shingles, 4 glass,
 // 5 frosted glass, 6 board-and-batten, 7 wood, 8 dark metal, 9 lap siding, 10 concrete, 11 window frames
+const HOUSE_LAYER = array<i32, 12>(0, -1, -1, 1, -1, -1, 5, 2, 3, 5, 4, -1);
+const HOUSE_TINT = array<vec3<f32>, 12>(vec3(1.0), vec3(0.86, 0.86, 0.84), vec3(0.66, 0.68, 0.7), vec3(1.0), vec3(0.0), vec3(0.82, 0.84, 0.85), vec3(0.64, 0.66, 0.57), vec3(1.0), vec3(1.0), vec3(0.62, 0.65, 0.56), vec3(1.0), vec3(0.05, 0.05, 0.055));
+const HOUSE_ROUGH = array<f32, 12>(-1.0, 0.62, 0.35, -1.0, 0.02, 0.3, -1.0, -1.0, -1.0, -1.0, -1.0, 0.62);
+const HOUSE_POROUS = array<f32, 12>(0.42, 0.0, 0.0, 0.3, 0.0, 0.0, 0.1, 0.35, 0.0, 0.1, 0.5, 0.0); // darkening when soaked
 @fragment fn fs_house(in: HOut) -> FOut {
   let m = min(in.m, 11u);
-  let layers = array<i32, 12>(0, -1, -1, 1, -1, -1, 5, 2, 3, 5, 4, -1);
-  let tints = array<vec3<f32>, 12>(vec3(1.0), vec3(0.86, 0.86, 0.84), vec3(0.66, 0.68, 0.7), vec3(1.0), vec3(0.0), vec3(0.82, 0.84, 0.85), vec3(0.64, 0.66, 0.57), vec3(1.0), vec3(1.0), vec3(0.62, 0.65, 0.56), vec3(1.0), vec3(0.05, 0.05, 0.055));
   // satin paint, varnish and frames stay above 0.6, so screen-space reflections run only on glass and metal roofs
-  let roughs = array<f32, 12>(-1.0, 0.62, 0.35, -1.0, 0.02, 0.3, -1.0, -1.0, -1.0, -1.0, -1.0, 0.62);
-  let porous = array<f32, 12>(0.42, 0.0, 0.0, 0.3, 0.0, 0.0, 0.1, 0.35, 0.0, 0.1, 0.5, 0.0); // darkening when soaked
-  let li = layers[m];
+  let li = HOUSE_LAYER[m];
   let wp = in.w;
   // texture fetches and derivatives up front (uniform control flow)
   let tuv = vec2(in.uv.x, 1.0 - in.uv.y); // OBJ v points up; image rows go down
@@ -1207,9 +1184,9 @@ fn house_room(wp: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
     let xy = tn.xy * 2.0 - 1.0;
     n = normalize(T * inv * xy.x + B * inv * xy.y + n0 * sqrt(max(1.0 - dot(xy, xy), 0.0)));
   }
-  var c = tints[m];
-  if li >= 0 { c = ta.rgb * tints[m]; }
-  var rough = select(roughs[m], tn.z, roughs[m] < 0.0);
+  var c = HOUSE_TINT[m];
+  if li >= 0 { c = ta.rgb * HOUSE_TINT[m]; }
+  var rough = select(HOUSE_ROUGH[m], tn.z, HOUSE_ROUGH[m] < 0.0);
   if m == 7u { rough = max(rough, 0.62); }
   var f0 = vec3(0.04);
   // the story's height chart under the grime on the garage side wall (wash.rs SURFS[4], story.rs Wash(4, ..))
@@ -1229,7 +1206,7 @@ fn house_room(wp: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
   c = mix(c, select(c * 0.7 + vec3(0.15), vec3(0.5, 0.5, 0.52), painted), sat(a.r * 1.5));
   c = chem_film(c, a.a, u.grass.z - a.b, wm, &rough);
   let film = wd.r * wd.r; // mm
-  c *= 1.0 - porous[m] * sat(sqrt(wd.b) * (0.85 + 0.3 * vnoise(wm * 9.0)));
+  c *= 1.0 - HOUSE_POROUS[m] * sat(sqrt(wd.b) * (0.85 + 0.3 * vnoise(wm * 9.0)));
   c = mix(c, vec3(0.3, 0.24, 0.16), sat(wd.g) * sat(film * 4.0) * 0.6);
   if on_wall && u.fx.z > 0.5 { // missed-spot overlay (inspect while holding the washer)
     let gsum = sat(g.r + g.g + g.b + g.a * 0.5);
@@ -1251,7 +1228,7 @@ fn house_room(wp: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
   if m == 2u { f0 = srgb(c); c *= 0.06; } // standing-seam metal
   // rain and spray water: darker and glossier; snow settles on what faces up
   let wet = max(u.fog.w * sat(n0.y * 1.5 + 0.25), smoothstep(0.004, 0.06, film));
-  c *= 1.0 - 0.35 * wet * (0.4 + porous[m]);
+  c *= 1.0 - 0.35 * wet * (0.4 + HOUSE_POROUS[m]);
   rough = mix(rough, 0.12, wet * 0.6);
   let ao = mix(0.6, 1.0, sat(wp.y / 1.2));
   let r = shade(Mat(srgb(snowy(c, max(n0.y, 0.0))), rough, f0, ao), n, wp, vis);
@@ -1266,6 +1243,154 @@ fn house_room(wp: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
     let q = in.w - s.o.xyz;
     let m = clamp(vec2(dot(q, s.uu.xyz) / s.size.x, dot(q, s.vv.xyz) / s.size.y), vec2(0.0), s.size.xy - 0.001);
     return vec4(s.o.w + nz_cos(in.w, s.n.xyz), m, t);
+  }
+  return vec4(-1.0, 0.0, 0.0, t);
+}
+
+// ---------- the car (tools/carbake): Porsche 718 Cayman GT4, quantized mesh + texture arrays in group 2 ----------
+const CAR_MIN = vec3(10.5, -0.05, 6.0); // quantization box: tools/carbake QMIN/QEXT
+const CAR_EXT = vec3(5.2, 1.4, 2.6);
+struct CIn { @location(0) q: vec4<u32>, @location(1) n: vec2<f32>, @location(2) uv: vec2<f32> };
+fn car_pos(q: vec4<u32>) -> vec3<f32> { return CAR_MIN + vec3<f32>(q.xyz) / 65535.0 * CAR_EXT; }
+/// m: material (low byte), bit 8 = exterior (seen with the glass opaque), bit 16 = far LOD (instance 1)
+@vertex fn vs_car(v: CIn, @builtin(instance_index) inst: u32) -> HOut {
+  let p = car_pos(v.q);
+  return HOut(u.vp * vec4(p, 1.0), p, oct_dec(v.n), v.uv, v.q.w | (inst << 16u));
+}
+@vertex fn vs_shadow_car(@location(0) q: vec4<u32>) -> @builtin(position) vec4<f32> { return cascade.vp * vec4(car_pos(q), 1.0); }
+/// The washable paint film on the car: grime, clearcoat damage, chemicals, water beads and dried spots,
+/// all in the car atlas (wash.rs car_uv box mapping).
+struct CarFilm { c: vec3<f32>, rough: f32, wet: f32, dirt: f32 };
+fn car_film(c0: vec3<f32>, rough0: f32, wp: vec3<f32>, n: vec3<f32>, paint: bool) -> CarFilm {
+  let cuv = car_uv(wp, n) / vec2(4.52, 2.0 * 1.3 + 1.85);
+  let g = textureSampleLevel(car_grime, samp, cuv, 0.0);
+  let ad = vec2<i32>(cuv * vec2<f32>(textureDimensions(car_aux)));
+  let a = textureLoad(car_aux, clamp(ad, vec2(0), vec2<i32>(textureDimensions(car_aux)) - 1), 0);
+  var c = c0; var rough = rough0;
+  c = mix(c, vec3(0.42, 0.36, 0.27), g.r * 0.8);   // road film and dust
+  c = mix(c, vec3(0.12, 0.15, 0.06), g.g * 0.6);   // green tree sap / algae
+  c = mix(c, vec3(0.05, 0.04, 0.03), g.b * 0.7);   // bird lime, tar spots
+  if paint { c = mix(c, c * 0.6 + vec3(0.25), sat(a.r * 2.0)); } // clearcoat stripped to primer by the jet
+  rough = mix(rough, 0.8, max(g.r, sat(a.r * 2.0)));
+  c = chem_film(c, a.a, u.grass.z - a.b, cuv * 40.0, &rough);
+  // water beads on the wax: a film or morning dew breaks into droplets that sparkle
+  let cw = textureSampleLevel(car_water, samp, cuv, 0.0);
+  let cfilm = cw.r * cw.r;
+  var wet = 0.0;
+  if cfilm > 0.003 {
+    let bead = step(0.55, vnoise(wp.xz * 140.0 + wp.y * 90.0));
+    wet = smoothstep(0.003, 0.05, cfilm);
+    c *= 1.0 - 0.15 * wet;
+    rough = mix(rough, 0.03, wet * (0.4 + 0.6 * bead));
+    c = mix(c, c * 0.7 + vec3(0.12), wet * bead * 0.35);
+  }
+  c = mix(c, vec3(0.75, 0.74, 0.7), g.a * 0.5); // dried water spots
+  return CarFilm(c, rough, wet, sat(g.r * 0.8 + g.g * 0.9 + g.b * 0.5 + g.a * 0.4));
+}
+// car material ids (tools/carbake mat_id; colours, roughness and metalness from the .blend's Principled nodes):
+// 0 paint (Guards Red), 1 seat badge, 2 glass, 3 tail-lamp lens, 4 indicator, 5 gloss black, 6 polished steel, 7 satin chrome,
+// 8 mirror, 9 matte black plastic, 10 tyre, 11 brake disc, 12 caliper, 13 carbon, 14 leather, 15 plate, 16 screen,
+// 17 honeycomb grille sheet (uv = metres in its plane)
+// material tables at module scope: one constant array in the shader, not a per-invocation copy
+const CAR_LAYER = array<i32, 18>(-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, 0, 1, -1, 2, 3, 4, -1, -1);
+const CAR_COL = array<vec3<f32>, 18>(vec3(0.6, 0.035, 0.03), vec3(0.6, 0.035, 0.03), vec3(0.0), vec3(0.0), vec3(1.0, 0.47, 0.12), vec3(0.01),
+  vec3(0.74, 0.74, 0.75), vec3(0.84, 0.84, 0.84), vec3(0.9), vec3(0.13), vec3(1.0), vec3(1.0), vec3(0.9, 0.09, 0.18), vec3(1.0), vec3(1.0), vec3(1.0), vec3(0.2), vec3(0.6));
+const CAR_ROUGH = array<f32, 18>(0.28, 0.5, 0.0, 0.0, 0.08, 0.06, 0.15, 0.4, 0.03, 0.7, -1.0, -1.0, 0.29, -1.0, -1.0, -1.0, 0.08, 0.35);
+const CAR_METAL = array<f32, 18>(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.7, 0.34, 0.0, 0.0, 0.0, 0.0, 1.0);
+@fragment fn fs_car(in: HOut) -> FOut {
+  let m = min(in.m & 255u, 17u);
+  let exterior = (in.m & 256u) != 0u;
+  let li = CAR_LAYER[m];
+  let wp = in.w;
+  let tuv = vec2(in.uv.x, 1.0 - in.uv.y);
+  let ta = textureSample(house_alb, house_samp, tuv, max(li, 0));
+  let tn = textureSample(house_nrm, house_samp, tuv, max(li, 0));
+  let dp1 = dpdx(wp); let dp2 = dpdy(wp); let du1 = dpdx(in.uv); let du2 = dpdy(in.uv);
+  let n0 = normalize(in.n);
+  var n = n0;
+  if li >= 0 {
+    let t2 = cross(dp2, n0); let t1 = cross(n0, dp1);
+    let T = t2 * du1.x + t1 * du2.x;
+    let B = t2 * du1.y + t1 * du2.y;
+    let inv = inverseSqrt(max(max(dot(T, T), dot(B, B)), 1e-20));
+    let xy = tn.xy * 2.0 - 1.0;
+    n = normalize(T * inv * xy.x + B * inv * xy.y + n0 * sqrt(max(1.0 - dot(xy, xy), 0.0)));
+  }
+  var c = CAR_COL[m];
+  if li >= 0 { c = ta.rgb; }
+  var rough = select(CAR_ROUGH[m], tn.z, CAR_ROUGH[m] < 0.0);
+  var mt = CAR_METAL[m];
+  var ao = 1.0;
+  if m == 17u { // 5.5 mm hexagonal honeycomb, filtered to its average once cells shrink under ~2 px
+    let q = in.uv / 0.0055;
+    let r = vec2(1.0, 1.732);
+    let a = (q - r * floor(q / r)) - r * 0.5;
+    let b = (q - r * 0.5) - r * floor((q - r * 0.5) / r) - r * 0.5;
+    let h = select(b, a, dot(a, a) < dot(b, b));
+    let e = 0.5 - max(abs(h.x) * 0.866 + abs(h.y) * 0.5, abs(h.y)) ; // distance to the cell wall (cells 1 across)
+    let fw = length(abs(du1) + abs(du2)) / 0.0055; // fwidth(q) from the derivatives taken above
+    let strand = mix(1.0 - smoothstep(0.08, 0.08 + fw, e), 0.45, sat(fw * 1.5 - 0.5));
+    c = mix(vec3(0.012), c, strand); mt = strand; rough = mix(0.9, 0.35, strand); ao = mix(0.25, 1.0, strand);
+  }
+  // grime, chemicals and water live in the car atlas; only what the washer can reach outside gets dirty
+  var wet = u.fog.w * sat(n0.y * 1.5 + 0.25) * select(0.0, 1.0, exterior);
+  if exterior && m != 14u {
+    let f = car_film(c, rough, wp, n0, m <= 1u);
+    c = f.c; rough = f.rough; wet = max(wet, f.wet);
+  }
+  if !exterior { ao = 0.55; } // the cabin sits in the roof's shade
+  rough = mix(rough, min(rough, 0.1), wet * 0.6);
+  var f0 = mix(vec3(0.04), srgb(c), mt);
+  let alb = srgb(snowy(c, select(0.0, max(n0.y, 0.0), exterior))) * (1.0 - mt);
+  if m == 0u && wp.y > 0.3 && exterior { // frost rimes the paint on clear cold nights like the screen
+    let fr = frost_at(0.0, false) * sat(n0.y + 0.4) * 0.6;
+    rough = mix(rough, 0.7, fr);
+  }
+  let vis = shadow(wp, n0, in.pos.xy);
+  let r = shade(Mat(alb, rough, f0, ao), n, wp, vis);
+  var col = r.c;
+  var w = r.w;
+  let v = normalize(u.cam.xyz - wp);
+  if m <= 1u { w = max(w, fresnel(dot(n, v), 0.05) * (1.0 - sat(rough * 1.5 - 0.3))); } // clearcoat over the base coat
+  if m == 3u || m == 4u { col += select(vec3(1.0, 0.04, 0.0), vec3(1.0, 0.45, 0.05), m == 4u) * 0.4 * u.misc.w; } // parking lamps at night
+  return fout(fogged(col, wp), n, w, rough, r.ind);
+}
+/// Glass and the tail-lamp lenses, drawn last and blended over the cabin (one tinted layer plus the reflection the
+/// composite adds through the G-buffer). Far LOD has no cabin: the panes turn opaque and dark.
+@fragment fn fs_car_glass(in: HOut) -> FOut {
+  let m = in.m & 255u;
+  let far = (in.m >> 16u) != 0u;
+  let wp = in.w;
+  let n = normalize(in.n);
+  let v = normalize(u.cam.xyz - wp);
+  let f = fresnel(dot(n, v), 0.04);
+  let vis = shadow(wp, n, in.pos.xy);
+  let tint = vec3(0.72, 0.76, 0.76); // light green-grey laminated glass, one pass for both panes
+  var cover = 0.0; var c = vec3(0.0); var rough = 0.02;
+  let fm = car_film(vec3(0.5), 0.02, wp, n, false);
+  cover = fm.dirt * 0.75; c = fm.c; rough = fm.rough;
+  if m == 3u { cover = max(cover, 0.7); c = mix(vec3(0.7, 0.03, 0.02), c, fm.dirt); rough = 0.05; } // red lens over the reflector
+  let fr = frost_at(0.0, false) * sat(n.y + 0.6); // screens rime over on cold clear nights
+  if fr > 0.3 { cover = max(cover, fr); c = frosty(vec3(0.3), fr, wp); rough = 0.6; }
+  let lit = srgb(c) * (sh_irr(n) + u.light_rad.rgb * vis * sat(dot(n, u.light.xyz)) / PI);
+  let spec = u.light_rad.rgb * d_ggx(sat(dot(n, normalize(u.light.xyz + v))), max(rough * rough, 0.0004)) * f * vis * 0.25;
+  // premultiplied: out = src + dst * (1 - a); dst is the cabin seen through tint * (1 - f)
+  let trans = select(tint * (1.0 - f) * (1.0 - cover), vec3(0.0), far);
+  let a = 1.0 - luma(trans);
+  var src = lit * cover + spec;
+  if far { src += srgb(vec3(0.025, 0.03, 0.035)) * sh_irr(n); }
+  if m == 3u { src += vec3(1.0, 0.04, 0.0) * 0.6 * u.misc.w; }
+  var o = fout(fogged(src, wp), n, f * (1.0 - cover * 0.8), rough, vec3(0.0));
+  o.c.a = a;
+  return o;
+}
+/// Nozzle view: exterior faces and glass are the car's washable film; the cabin and underside only occlude.
+@fragment fn fs_nz_car(in: HOut) -> @location(0) vec4<f32> {
+  let t = distance(in.w, u.cam.xyz);
+  let m = in.m & 255u;
+  if (in.m & 256u) != 0u || m == 2u || m == 3u {
+    let n = normalize(in.n);
+    return vec4(15.0 + nz_cos(in.w, n), car_uv(in.w, n), t); // 15 = wash.rs SI_CAR
   }
   return vec4(-1.0, 0.0, 0.0, t);
 }
@@ -1418,14 +1543,5 @@ fn nz_cos(w: vec3<f32>, n: vec3<f32>) -> f32 { return clamp(abs(dot(normalize(w 
   if u32(s.n.w) == 10u && length(m - s.size.xy * 0.5) > s.size.x * 0.5 { discard; }
   return vec4(s.o.w + nz_cos(in.w, s.n.xyz), m, distance(in.w, u.cam.xyz));
 }
-@fragment fn fs_nz_mesh(in: MOut) -> @location(0) vec4<f32> {
-  let mat = in.c.a - 1.0;
-  let wp = in.w;
-  let t = distance(wp, u.cam.xyz);
-  if (abs(mat - 5.0) < 0.5 || abs(mat - 3.0) < 0.5) && wp.x > 10.7 && wp.x < 15.42 && wp.z > 6.25 && wp.z < 8.3 && wp.y < 1.35 {
-    let n = normalize(in.n);
-    return vec4(15.0 + nz_cos(wp, n), car_uv(wp, n), t); // 15 = wash.rs SI_CAR
-  }
-  return vec4(-1.0, 0.0, 0.0, t);
-}
+@fragment fn fs_nz_mesh(in: MOut) -> @location(0) vec4<f32> { return vec4(-1.0, 0.0, 0.0, distance(in.w, u.cam.xyz)); } // occluders
 @fragment fn fs_nz_ground(in: GOut) -> @location(0) vec4<f32> { return vec4(-2.0, 0.0, 0.0, distance(in.w, u.cam.xyz)); }

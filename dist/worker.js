@@ -57,7 +57,6 @@ var fetchedUntil = -1;
 var fetching = false;
 var post = (m, t) => self.postMessage(m, t ?? []);
 var progress = (p, msg) => post({ t: "progress", p, msg });
-var dogAssets = null;
 async function rgba(url) {
   const blob = await (await fetch(new URL(url, import.meta.url))).blob();
   const bm = await createImageBitmap(blob, { colorSpaceConversion: "none", premultiplyAlpha: "none" });
@@ -65,18 +64,15 @@ async function rgba(url) {
   cx.drawImage(bm, 0, 0);
   return { px: new Uint8Array(cx.getImageData(0, 0, bm.width, bm.height).data.buffer), size: bm.width };
 }
-function loadDog() {
-  dogAssets ??= Promise.all([fetch(new URL("./assets/dog.bin", import.meta.url)).then((r) => r.arrayBuffer()), rgba("./assets/dog_albedo.jpg"), rgba("./assets/dog_normal.jpg")]).then(([bin, a, n]) => ({ bin: new Uint8Array(bin), albedo: a.px, normal: n.px, size: a.size })).catch((e) => (console.error("dog assets:", e), null));
-  return dogAssets;
-}
-var houseAssets = null;
-function loadHouse() {
-  houseAssets ??= Promise.all([fetch(new URL("./assets/house.bin", import.meta.url)).then((r) => r.arrayBuffer()), rgba("./assets/house_albedo.jpg"), rgba("./assets/house_normal.jpg")]).then(([bin, a, n]) => ({ bin: new Uint8Array(bin), albedo: a.px, normal: n.px, size: a.size })).catch((e) => (console.error("house assets:", e), null));
-  return houseAssets;
+var models = new Map;
+function loadModel(name) {
+  if (!models.has(name))
+    models.set(name, Promise.all([fetch(new URL(`./assets/${name}.bin`, import.meta.url)).then((r) => r.arrayBuffer()), rgba(`./assets/${name}_albedo.jpg`), rgba(`./assets/${name}_normal.jpg`)]).then(([bin, a, n]) => ({ bin: new Uint8Array(bin), albedo: a.px, normal: n.px, size: a.size })).catch((e) => (console.error(name + " assets:", e), null)));
+  return models.get(name);
 }
 async function boot(mt) {
-  loadDog();
-  loadHouse();
+  for (const m of ["dog", "house", "car"])
+    loadModel(m);
   const base = mt ? "./pkg-mt/" : "./pkg/";
   progress(0.02, "Downloading the engine");
   const r = await fetch(new URL(base + "homestead_bg.wasm", import.meta.url));
@@ -111,11 +107,15 @@ async function start(save, opts, elapsed, s) {
   }
   game = await mod.Game.create(canvas, save ?? undefined, opts, progress);
   progress(0.88, "Building the house");
-  const house = await loadHouse();
+  const house = await loadModel("house");
   if (house)
     game.set_house_assets(house.bin, house.albedo, house.normal, house.size);
+  progress(0.89, "Parking the car");
+  const car = await loadModel("car");
+  if (car)
+    game.set_car_assets(car.bin, car.albedo, car.normal, car.size);
   progress(0.9, "Fetching the dog");
-  const dog = await loadDog();
+  const dog = await loadModel("dog");
   if (dog)
     game.set_dog_assets(dog.bin, dog.albedo, dog.normal, dog.size);
   game.set_fov(s.fov);

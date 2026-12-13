@@ -74,7 +74,7 @@ pub const TEMPLATES: &[(&str, &str, &[PartRow])] = &[
     ("blower", "Leaf blower", &[("Battery", 0.004, &[Op::Replace], 70.0)]),
     ("porch", "Porch light", &[("Bulb", 0.0, &[Op::Replace], 4.0), ("Photocell", 0.0, &[Op::Clean, Op::Replace], 15.0)]),
     ("flood", "Garage floodlight", &[("Bulb", 0.0, &[Op::Replace], 9.0), ("Motion sensor", 0.0, &[Op::Adjust, Op::Replace], 20.0)]),
-    ("car", "Porsche 911", &[("Engine oil", 0.0005, &[Op::Refill], 70.0), ("Tyres", 0.0002, &[Op::Replace], 1400.0), ("Wiper blades", 0.0004, &[Op::Replace], 30.0), ("Battery", 0.0001, &[Op::Replace], 180.0)]),
+    ("car", "Porsche Cayman GT4", &[("Engine oil", 0.0005, &[Op::Refill], 70.0), ("Tyres", 0.0002, &[Op::Replace], 1400.0), ("Wiper blades", 0.0004, &[Op::Replace], 30.0), ("Battery", 0.0001, &[Op::Replace], 180.0)]),
 ];
 
 fn template(id: &str) -> Option<&'static (&'static str, &'static str, &'static [PartRow])> {

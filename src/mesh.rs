@@ -383,12 +383,8 @@ pub fn build() -> (Vec<V>, usize, Vec<FV>, Vec<Chunk>) {
                 chunks.push(Chunk { start, count: fol.len() as u32 - start, c: Vec3::new(sx0 + slen * 0.5, 0.9, (b.min.z + b.max.z) * 0.5), r: slen * 0.5 + 1.2 });
                 }
             }
-            6 => {
-                // chassis: only the dark underbody between the wheels (body, wheels and glass come from `car`)
-                push_aabb(&mut geo, Vec3::new(b.min.x + 0.3, 0.14, b.min.z + 0.3), Vec3::new(b.max.x - 0.3, 0.28, b.max.z - 0.3), c);
-            }
-            3 if b.min.y > 0.5 && b.max.y < 2.0 => {} // glasshouse: part of the car body below
-            5 => crate::porsche::build(&mut geo, b.min.x, b.max.x, b.min.z, b.max.z, b.col),
+            3 if b.min.y > 0.5 && b.max.y < 2.0 => {} // the car's glasshouse proxy
+            5 => {} // car proxies: the model is drawn by render.rs (tools/carbake)
             _ => push_aabb(&mut geo, b.min, b.max, c),
         }
     }

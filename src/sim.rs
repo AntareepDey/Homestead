@@ -117,7 +117,8 @@ pub const BOXES: &[Bx] = &[
     bx([82., 0., 4.], [83.4, 0.3, 14.], [0.5, 0.35, 0.2], false, 2),
     bx([85., 0., 4.], [86.4, 0.3, 14.], [0.5, 0.35, 0.2], false, 2),
     bx([88., 0., 4.], [89.4, 0.3, 14.], [0.5, 0.35, 0.2], false, 2),
-    bx([10.95, 0., 6.45], [15.17, 0.3, 8.1], [0.05, 0.05, 0.05], true, 6), // Porsche 911 (992): chassis
+    // the car (tools/carbake model, drawn by render.rs): invisible proxies for collision, shade and reflections
+    bx([10.95, 0., 6.45], [15.17, 0.3, 8.1], [0.05, 0.05, 0.05], true, 5), // Porsche 718 Cayman GT4: underbody
     bx([10.8, 0.3, 6.35], [15.32, 0.95, 8.2], [0.6, 0.035, 0.03], true, 5), // body (Guards Red)
     bx([11.8, 0.95, 6.5], [14.0, 1.3, 8.05], [0.08, 0.09, 0.1], true, 3), // glasshouse
     bx([62.6, 0., 45.6], [63.4, 4., 46.4], TRUNK, true, 8), // oak
@@ -2103,7 +2104,7 @@ mod tests {
             dry(s, SI_CAR, 1.0 / 60.0, &night);
         }
         let roof = s.water.depth[s.water.depth.len() - s.water.w * 2];
-        println!("dew on the 911's roof after a clear night: {roof} mm");
+        println!("dew on the car's roof after a clear night: {roof} mm");
         assert!(roof > 0.03, "dew forms on the roof");
     }
 
