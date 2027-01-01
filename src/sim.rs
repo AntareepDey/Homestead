@@ -83,7 +83,7 @@ pub struct Bx {
     pub max: Vec3,
     pub col: [f32; 3],
     pub solid: bool,
-    pub mat: u8, // shader material: 0 render, 1 roof, 2 wood, 3 glass, 4 leaves, 5 car paint, 6 rubber, 7 hedge, 8 bark, 9 house (proxy: the model is drawn instead)
+    pub mat: u8, // shader material: 0 render, 1 roof, 2 wood, 3 glass (greenhouse: not drawn, see-through for rays), 4 leaves, 5 car paint, 6 rubber, 7 hedge, 8 bark, 9 proxy (a model or mesh.rs builder draws it)
 }
 const fn bx(a: [f32; 3], b: [f32; 3], col: [f32; 3], solid: bool, mat: u8) -> Bx {
     Bx { min: Vec3::new(a[0], a[1], a[2]), max: Vec3::new(b[0], b[1], b[2]), col, solid, mat }
@@ -108,14 +108,23 @@ pub const BOXES: &[Bx] = &[
     bx([27.3, 0., 1.05], [27.55, 2.7, 1.3], [0.88, 0.88, 0.86], true, 9),
     bx([26.1, 0., 24.2], [27.8, 11.7, 25.1], [0.6, 0.55, 0.45], true, 9), // south chimney
     bx([35.7, 0., 6.3], [37.3, 7.0, 7.9], [0.6, 0.55, 0.45], true, 9), // north chimney
-    bx([95., 0., 3.], [101., 2.6, 9.], [0.45, 0.33, 0.22], true, 2), // shed
-    bx([94.8, 2.6, 2.8], [101.2, 2.9, 9.2], [0.25, 0.25, 0.25], false, 1),
-    bx([62., 0., 3.], [76., 3., 13.], [0.68, 0.8, 0.84], true, 3), // greenhouse
-    bx([95., 0., 11.], [99., 1., 14.], [0.35, 0.25, 0.15], true, 2), // compost
-    bx([79., 0., 4.], [80.4, 0.3, 14.], [0.5, 0.35, 0.2], false, 2), // veg beds
-    bx([82., 0., 4.], [83.4, 0.3, 14.], [0.5, 0.35, 0.2], false, 2),
-    bx([85., 0., 4.], [86.4, 0.3, 14.], [0.5, 0.35, 0.2], false, 2),
-    bx([88., 0., 4.], [89.4, 0.3, 14.], [0.5, 0.35, 0.2], false, 2),
+    // shed, compost bays: proxies (mat 9) for collision and far shade; mesh.rs `shed` / `compost_bays` draw them
+    bx([95., 0., 3.], [101., 2.6, 9.], [0.45, 0.33, 0.22], true, 9), // shed
+    bx([94.8, 2.6, 2.8], [101.2, 3.2, 9.2], [0.25, 0.25, 0.25], false, 9), // its roof
+    bx([95., 0., 11.], [99., 1., 14.], [0.35, 0.25, 0.15], true, 9), // compost bays
+    // greenhouse (mesh.rs `greenhouse`): glass walls with the door gap at the west end, and the two staging
+    // benches. Mat 3 boxes are not drawn from here, and the CPU ray and analytic sun see through them.
+    bx([62., 0., 2.95], [76., 2.2, 3.05], [0.68, 0.8, 0.84], true, 3),
+    bx([62., 0., 12.95], [76., 2.2, 13.05], [0.68, 0.8, 0.84], true, 3),
+    bx([75.95, 0., 3.], [76.05, 2.2, 13.], [0.68, 0.8, 0.84], true, 3),
+    bx([61.95, 0., 3.], [62.05, 2.2, 7.4], [0.68, 0.8, 0.84], true, 3),
+    bx([61.95, 0., 8.6], [62.05, 2.2, 13.], [0.68, 0.8, 0.84], true, 3),
+    bx([62.5, 0., 10.8], [75.5, 0.8, 12.4], [0.6, 0.6, 0.6], true, 3), // north staging
+    bx([62.5, 0., 3.6], [75.5, 0.8, 5.2], [0.6, 0.6, 0.6], true, 3), // south staging
+    bx([79., 0., 4.], [80.4, 0.3, 14.], [0.5, 0.35, 0.2], true, 2), // veg beds: raised timber frames, solid (mesh.rs `raised_bed` draws them)
+    bx([82., 0., 4.], [83.4, 0.3, 14.], [0.5, 0.35, 0.2], true, 2),
+    bx([85., 0., 4.], [86.4, 0.3, 14.], [0.5, 0.35, 0.2], true, 2),
+    bx([88., 0., 4.], [89.4, 0.3, 14.], [0.5, 0.35, 0.2], true, 2),
     // the car (tools/carbake model, drawn by render.rs): invisible proxies for collision, shade and reflections
     bx([10.95, 0., 6.45], [15.17, 0.3, 8.1], [0.05, 0.05, 0.05], true, 5), // Porsche 718 Cayman GT4: underbody
     bx([10.8, 0.3, 6.35], [15.32, 0.95, 8.2], [0.6, 0.035, 0.03], true, 5), // body (Guards Red)
@@ -145,6 +154,9 @@ fn inr(x: f32, z: f32, x0: f32, z0: f32, x1: f32, z1: f32) -> bool {
 pub fn kind_at(x: f32, z: f32) -> u8 {
     // house footprint (garage, front bay, main house, rear bay, porches), shed, greenhouse, compost
     let built = [(20., 3.95, 27.8, 12.6), (20., 12., 24.4, 17.6), (24.4, 7., 33., 24.3), (33., 19.7, 37.8, 24.3), (33., 7.5, 39., 19.7), (20.7, 17.6, 24.4, 24.1), (26.2, 24.3, 27.7, 25.), (95., 3., 101., 9.), (62., 3., 76., 13.), (95., 11., 99., 14.)];
+    if inr(x, z, 18.6, 12.2, 19.95, 17.6) || inr(x, z, 20.25, 19.75, 21.65, 24.35) {
+        return SOIL; // the flower borders (garden.rs beds 6 and 7), ahead of the porch's footprint
+    }
     if built.iter().any(|&(a, b, c, d)| inr(x, z, a, b, c, d)) {
         BUILT
     } else if inr(x, z, 0., 4., 20., 12.) || inr(x, z, 39.5, 8., 45.5, 22.) || inr(x, z, 0., 17.85, 20.7, 19.35) || inr(x, z, 23., 0.75, 27.8, 3.95) {
@@ -1293,6 +1305,7 @@ impl World {
                 self.plant_damage = (self.plant_damage + bio).min(1.0); // the flower borders
             }
         }
+        self.place_hints();
         if self.pos.xz().distance(DOOR) < 3.0 && self.prompt.is_empty() {
             self.prompt = "Front door. Phone (P) > Sleep".into();
         }

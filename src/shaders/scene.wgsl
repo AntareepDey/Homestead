@@ -12,6 +12,12 @@
 @group(0) @binding(10) var samp_rep: sampler;
 struct Cascade { vp: mat4x4<f32> };
 @group(0) @binding(11) var<uniform> cascade: Cascade;
+@group(0) @binding(27) var ground_tex: texture_2d_array<f32>; // layer 0 lawn, 1 gravel; height in alpha (tools/groundbake)
+@group(0) @binding(28) var ground_samp: sampler;
+/// A ground texture layer at `s` tiles per metre, with derivatives taken outside any branch.
+fn gtex(p: vec2<f32>, layer: i32, s: f32, dpx: vec2<f32>, dpy: vec2<f32>) -> vec4<f32> {
+  return textureSampleGrad(ground_tex, ground_samp, p * s, layer, dpx * s, dpy * s);
+}
 @group(0) @binding(12) var<storage, read_write> sh_out: array<vec4<f32>, 4>;
 @group(0) @binding(21) var car_grime: texture_2d<f32>;
 @group(0) @binding(22) var car_aux: texture_2d<f32>;
@@ -83,6 +89,7 @@ fn analytic_vis(p: vec3<f32>, l: vec3<f32>, seed: vec2<f32>) -> f32 {
   let nb = u32(u.env.w);
   for (var i = 0u; i < nb; i++) {
     let b = boxes[i];
+    if abs(b.mn.w - 3.0) < 0.5 { continue; } // glass lets the sun through
     let h = hit_any(p, rd, b);
     if h.x < h.y && h.y > 0.0 {
       if is_leafy(b.mn.w) { vis *= mix(0.1, 1.0, leaf_gap(p + rd * max(h.x, 0.0))); } else { return 0.0; }
@@ -468,6 +475,7 @@ fn field(p: vec2<f32>) -> vec3<f32> {
 @fragment fn fs_ground(in: GOut) -> FOut {
   if in.w.x > u.dig.x && in.w.x < u.dig.z && in.w.z > u.dig.y && in.w.z < u.dig.w { discard; } // the excavation is drawn as its own mesh
   let p = in.w.xz;
+  let dpx = dpdx(p); let dpy = dpdy(p); // for the ground textures, sampled inside the per-kind branches
   let dist = distance(in.w, u.cam.xyz);
   var m = Mat(field(p), 0.95, vec3(0.04), 1.0);
   var n = vec3(0.0, 1.0, 0.0);
@@ -480,8 +488,13 @@ fn field(p: vec2<f32>) -> vec3<f32> {
         let soil = srgb(vec3(0.2, 0.15, 0.1) * (0.7 + 0.5 * vnoise(p * 9.0)));
         let thatch = srgb(vec3(0.32, 0.27, 0.15)) * (0.7 + 0.6 * vnoise(p * vec2(80.0, 9.0)));
         let cover = sat(f32(t.r) / 25.0);
-        let blades = 0.75 + 0.5 * vnoise(vec2(p.x * 140.0 + vnoise(p * 6.0) * 9.0, p.y * 140.0));
-        m.alb = mix(mix(soil, thatch, 0.35), turf_col(t, p) * 0.72 * blades, mix(0.3, 1.0, cover) * sat(dist / 3.0 + 0.6));
+        // the lawn photo (Grass004) at two scales so it never visibly repeats, then the lawn's health on top
+        let lawn = mix(gtex(p, 0, 0.45, dpx, dpy).rgb, gtex(p + 0.37, 0, 0.13, dpx, dpy).rgb, 0.35) * vec3(0.92, 1.04, 0.86);
+        let hp = f32(t.g) / 255.0 * (1.0 - 0.8 * u.env.y);
+        var turf = mix(srgb(vec3(0.42, 0.37, 0.2)) * (0.6 + 1.2 * luma(lawn)), lawn, hp);
+        if (t.a & 15u) == 1u { turf = mix(turf, srgb(vec3(0.3, 0.32, 0.14)), 0.35); } // meadow: yellower, coarser
+        turf *= 0.82 + 0.36 * fbm2(p * 0.45);
+        m.alb = mix(mix(soil, thatch, 0.35), turf, mix(0.3, 1.0, cover) * sat(dist / 3.0 + 0.6));
         m.ao = mix(0.45, 0.8, sat(1.0 - f32(t.r) / 200.0));
       }
       case 2u: {
@@ -490,11 +503,14 @@ fn field(p: vec2<f32>) -> vec3<f32> {
         m.alb = srgb(vec3(0.19, 0.13, 0.08) * (0.7 + 0.6 * h));
       }
       case 3u: {
-        let v = voronoi(p * 30.0);
-        m.alb = srgb(mix(vec3(0.55, 0.5, 0.42), vec3(0.7, 0.66, 0.58), v.y) * (0.6 + 0.4 * sat(1.0 - v.x)));
-        let g = vec2(voronoi(p * 30.0 + vec2(0.3, 0.0)).x - v.x, voronoi(p * 30.0 + vec2(0.0, 0.3)).x - v.x);
-        n = tbn_bump(n, vec3(1.0, 0.0, 0.0), vec3(0.0, 0.0, 1.0), -g * 1.5);
-        m.ao = 0.6 + 0.4 * sat(1.0 - v.x);
+        // gravel with moss creeping in (Poly Haven aerial_grass_rock), two scales, bumped by its height
+        let ga = gtex(p, 1, 0.33, dpx, dpy);
+        let gr = mix(ga.rgb, gtex(p + 0.61, 1, 0.09, dpx, dpy).rgb, 0.3);
+        m.alb = mix(gr, vec3(luma(gr)) * vec3(1.02, 1.0, 0.96), 0.55); // stone grey, moss only in the hollows
+        let hx = gtex(p + vec2(0.01, 0.0), 1, 0.33, dpx, dpy).a - ga.a;
+        let hz = gtex(p + vec2(0.0, 0.01), 1, 0.33, dpx, dpy).a - ga.a;
+        n = tbn_bump(n, vec3(1.0, 0.0, 0.0), vec3(0.0, 0.0, 1.0), -vec2(hx, hz) * 6.0 * sat(1.0 - dist / 20.0));
+        m.ao = 0.55 + 0.45 * ga.a;
       }
       case 4u: { m.alb = srgb(vec3(0.55, 0.54, 0.5) * (0.88 + 0.15 * fbm(p * 4.0))); m.rough = 0.8; hard = true; }
       default: { m.alb = srgb(vec3(0.25)); }
@@ -589,7 +605,10 @@ fn surf_height(m: vec2<f32>, mat: u32) -> f32 {
     if m.y < 0.8 { let row = floor(m.y / 0.075); return vnoise(m * 50.0) * 0.4 - smoothstep(0.006, 0.0, min(lined(m.y, 0.075), lined(m.x + row * 0.115, 0.23))) * 1.6; }
     return fbm(m * 25.0) * 0.6;
   }
-  if mat == 7u || mat == 8u { return vnoise(vec2(m.x * 3.0, m.y * 60.0)) * 0.5 - smoothstep(0.01, 0.0, lined(select(m.x, m.y, mat == 8u), select(0.15, 0.145, mat == 8u))) * 2.0; }
+  if mat == 7u || mat == 8u {
+    let q = select(m, m.yx, mat == 7u && s.size.y > 2.2); // the shed's shiplap runs across
+    return vnoise(vec2(q.x * 3.0, q.y * 60.0)) * 0.5 - smoothstep(0.01, 0.0, lined(select(q.x, q.y, mat == 8u), select(0.15, 0.145, mat == 8u))) * 2.0;
+  }
   if mat == 6u || mat == 9u { return 0.0; }
   if mat == 10u { return vnoise(vec2(m.x * 2.0, m.y * 80.0)) * 0.4 - smoothstep(0.004, 0.0, lined(m.x, 0.09)) * 1.5; }
   return fbm(m * 25.0) * 0.6;
@@ -687,10 +706,12 @@ fn car_uv(p: vec3<f32>, n: vec3<f32>) -> vec2<f32> {
     let bx = lined(m.x, 0.6); let by = lined(m.y, 1.5);
     if min(bx, by) < 0.02 || m.y < 0.5 { c = select(vec3(0.75, 0.76, 0.78), vec3(0.62, 0.6, 0.56), m.y < 0.5); rough = 0.35; painted = true; }
     else { glass = true; wuv = vec2(fract(m.x / 0.6), fract(m.y / 1.5)); wseed = -1.0; }
-  } else if mat == 7u { // close-board softwood cladding / fence
-    let board = floor(m.x / 0.15);
-    c = vec3(0.45, 0.33, 0.2) * (0.75 + 0.35 * hash2(vec2(board, 1.0))) * (0.85 + 0.25 * vnoise(vec2(m.x * 6.0, m.y * 50.0)));
-    c *= 1.0 - 0.5 * line(m.x, 0.15, 0.006);
+  } else if mat == 7u { // softwood: vertical close-board on the fence, horizontal shiplap on the (taller) shed
+    let across = select(m.x, m.y, s.size.y > 2.2);
+    let along = select(m.y, m.x, s.size.y > 2.2);
+    let board = floor(across / 0.15);
+    c = vec3(0.45, 0.33, 0.2) * (0.75 + 0.35 * hash2(vec2(board, 1.0))) * (0.85 + 0.25 * vnoise(vec2(across * 6.0, along * 50.0)));
+    c *= 1.0 - 0.5 * line(across, 0.15, 0.006);
     rough = 0.85;
   } else if mat == 8u { // softwood decking boards with grooves and gaps
     let board = floor(m.y / 0.145);
@@ -847,13 +868,32 @@ fn shade_mesh(in: MOut) -> FOut {
   } else if abs(mat - 5.0) < 0.5 { // gloss paint (bins), clearcoat handled by the reflection pass
     rough = 0.18;
   } else if abs(mat - 6.0) < 0.5 { rough = 0.92;
-  } else if abs(mat - 7.0) < 0.5 { c *= 0.6 + 0.6 * fbm(uv * 6.0); rough = 0.9; ao = 0.4;
-  } else if abs(mat - 8.0) < 0.5 { // bark ridges
-    let ang = atan2(n.z, n.x);
-    let ridges = fbm(vec2(ang * 4.0, wp.y * 1.2)) ;
-    c *= 0.55 + 0.7 * ridges;
-    n = normalize(n + bit * (ridges - 0.5) * 0.8);
-    rough = 0.95;
+  } else if abs(mat - 7.0) < 0.5 { // hedge foliage: dense small leaves (two projections of leaf-sized noise)
+    let q = wp * 11.0;
+    let lf = vnoise(q.xy + q.z * 0.7) * 0.5 + vnoise(q.zy * 1.6 + 3.0) * 0.3 + vnoise(q.xz * 2.3 + 7.0) * 0.2;
+    c *= 0.55 + 0.8 * lf;
+    c = mix(c, c * vec3(1.25, 1.2, 0.7), smoothstep(0.62, 0.8, lf) * 0.5); // the odd sunlit, yellower leaf
+    n = normalize(n + vec3(vnoise(q.xy * 1.3) - 0.5, vnoise(q.yz * 1.3) - 0.5, vnoise(q.zx * 1.3) - 0.5) * 1.2);
+    rough = 0.7; ao = 0.4 + 0.55 * lf;
+  } else if abs(mat - 8.0) < 0.5 { // bark: smooth grey-brown, soft streaks along the limb, fine grain, lichen
+    // streak noise projected from the two horizontal axes by the normal (no wrap seam)
+    let ax = abs(n.x); let az = abs(n.z); let wsum = max(ax + az, 1e-3);
+    let streak = (vnoise(vec2(wp.z * 14.0, wp.y * 0.8)) * ax + vnoise(vec2(wp.x * 14.0 + 3.1, wp.y * 0.8)) * az) / wsum;
+    let fine = vnoise(vec2((wp.x + wp.z) * 60.0, wp.y * 12.0));
+    c = vec3(0.42, 0.38, 0.33) * (0.8 + 0.24 * streak + 0.08 * fine);
+    c = mix(c, vec3(0.4, 0.45, 0.3), smoothstep(0.72, 0.86, fbm(wp.xz * 4.0 + wp.y * 1.1)) * 0.35); // lichen
+    ao = 0.82 + 0.18 * streak; rough = 0.9;
+  } else if abs(mat - 18.0) < 0.5 { // tilled bed soil: crumbs and clods, a few stones, dark and damp-looking
+    let q = wp.xz * 11.0;
+    let clod = vnoise(q) * 0.55 + vnoise(q * 2.7 + 5.0) * 0.3 + vnoise(q * 7.3) * 0.15;
+    let stone = smoothstep(0.9, 0.94, vnoise(wp.xz * 38.0));
+    c *= 0.62 + 0.75 * clod;
+    c = mix(c, vec3(0.36, 0.32, 0.28), stone * 0.45);
+    let e = 0.03;
+    let gx = vnoise((wp.xz + vec2(e, 0.0)) * 11.0) - vnoise(q);
+    let gz = vnoise((wp.xz + vec2(0.0, e)) * 11.0) - vnoise(q);
+    n = normalize(n - vec3(gx, 0.0, gz) * 0.8);
+    ao = 0.55 + 0.45 * clod; rough = 0.95;
   } else if abs(mat - 13.0) < 0.5 { rough = 0.2; // lamp lenses, lit at night
   } else if abs(mat - 14.0) < 0.5 { rough = 0.7; // dog fur: albedo comes from the dog's texture (fs_dog)
   } else if abs(mat - 10.0) < 0.5 { rough = 0.45;
@@ -889,13 +929,6 @@ fn shade_mesh(in: MOut) -> FOut {
     let f = fresnel(dot(n, v), 0.04);
     var behind = srgb(c) * sh_irr(n) * 0.4;
     if wseed > 0.0 || abs(mat - 9.0) < 0.5 { behind = window_glass(wuv, wsize, n, cross(vec3(0.0, 1.0, 0.0), n), wp, wseed); }
-    if abs(mat - 3.0) < 0.5 && in.c.g > 0.6 {
-      // greenhouse: staging, pots and leafy plants seen through slightly dirty glass
-      let q = wp.xz * 1.7 + wp.y;
-      let plant = smoothstep(0.45, 0.7, fbm(q * 1.3)) * sat(1.6 - wp.y);
-      behind = mix(srgb(vec3(0.42, 0.4, 0.36)), srgb(vec3(0.16, 0.32, 0.08) * (0.6 + 0.6 * vnoise(q * 6.0))), plant) * (sh_irr(n) * 1.4 + u.light_rad.rgb * 0.06 * vis);
-      behind = mix(behind, srgb(vec3(0.6, 0.62, 0.6)) * sh_irr(n) * PI * 0.4, 0.25);
-    }
     col = behind * (1.0 - f) + u.light_rad.rgb * d_ggx(sat(dot(n, normalize(u.light.xyz + v))), 0.01) * f * vis * 0.25;
     w = max(f, 0.06); rough = 0.02;
   } else {
@@ -937,7 +970,7 @@ fn leaf_mask(uv: vec2<f32>, seed: f32, kind: f32) -> vec3<f32> {
     if r < edge { return vec3(sat((edge - r) / 0.06), 1.0 - 0.3 * smoothstep(0.04, 0.0, abs(q.x)), seed); }
     return vec3(0.0);
   }
-  let count = select(5, 7, kind > 1.5);
+  let count = select(select(5, 7, kind < 0.5), 7, kind > 1.5);
   var best = vec3(0.0);
   for (var i = 0; i < count; i++) {
     let t = (f32(i) + 0.5) / f32(count);
@@ -945,13 +978,16 @@ fn leaf_mask(uv: vec2<f32>, seed: f32, kind: f32) -> vec3<f32> {
     let hs = hash2(vec2(f32(i), seed * 13.0));
     let anchor = vec2(sin(t * 3.0 + seed * 6.0) * 0.08, t * 0.85);
     let ang = side * (0.6 + 0.5 * hs) + (seed - 0.5) * 0.6;
-    let len = select(0.36, 0.26, kind > 1.5) * (0.8 + 0.4 * hs) * (1.0 - t * 0.35);
+    let len = select(select(0.36, 0.34, kind < 0.5), 0.26, kind > 1.5) * (0.8 + 0.4 * hs) * (1.0 - t * 0.35);
     let dir = vec2(sin(ang), cos(ang));
     let q = p - anchor;
     let ly = dot(q, dir) / len;                 // 0 at stem, 1 at tip
     let lx = dot(q, vec2(dir.y, -dir.x)) / len; // across
+    if ly <= 0.0 || ly >= 1.0 || abs(lx) > 0.43 { continue; } // outside this leaf's bounds: skip its shape
     var w = 0.36 * pow(max(sin(ly * PI), 0.0), 0.75);
-    if kind < 0.5 { w *= 1.0 + 0.3 * sin(ly * 18.0); } // lobed oak leaves
+    if kind < 0.5 { // oak: obovate (widest two-thirds out) with four or five pairs of deep rounded lobes
+      w = 0.42 * pow(max(sin(PI * pow(sat(ly), 0.7)), 0.0), 0.6) * (0.62 + 0.38 * sqrt(abs(sin(ly * PI * 4.5 + hs))));
+    }
     if ly > 0.0 && ly < 1.0 && abs(lx) < w {
       let edge = sat((w - abs(lx)) / 0.03);
       let vein = 1.0 - 0.35 * smoothstep(0.03, 0.0, abs(lx)) - 0.15 * smoothstep(0.02, 0.0, abs(fract(ly * 6.0 + abs(lx) * 4.0) - 0.5) * 0.1);
@@ -974,7 +1010,7 @@ fn leaf_mask(uv: vec2<f32>, seed: f32, kind: f32) -> vec3<f32> {
   var cn = normalize(in.cn);
   if !ff { cn = -cn; }
   let n = normalize(mix(cn, normalize(in.n), 0.55));
-  var base = vec3(0.16, 0.3, 0.07);
+  var base = vec3(0.22, 0.36, 0.08); // oak: the yellow-green of Models/Trees
   if in.k.z > 1.5 { base = vec3(0.1, 0.22, 0.05); }
   if in.k.z > 0.5 && in.k.z < 1.5 { base = vec3(0.2, 0.33, 0.09); }
   if in.k.z > 2.5 { base = vec3(0.3, 0.45, 0.12); }   // vegetables: pale broad leaves
@@ -999,7 +1035,252 @@ fn leaf_mask(uv: vec2<f32>, seed: f32, kind: f32) -> vec3<f32> {
   let ind = alb * sh_irr(n) * ao;
   c += ind;
   c = snowy(c, sat(n.y) * 0.5);
-  return FOut(vec4(fogged(c, in.w), 1.0), vec4(oct_enc(n), 0.0, 0.55), vec4(ind, 1.0));
+  if distance(in.w, u.cam.xyz) > 25.0 { c = fogged(c, in.w); } // nearer, the haze is under 1 %
+  return FOut(vec4(c, 1.0), vec4(oct_enc(n), 0.0, 0.55), vec4(ind, 1.0));
+}
+
+// ---------- crops: leaf rosettes built in the vertex shader from the vertex index (no vertex buffer) ----------
+// One instance per plant (props.rs `CropI`): a = position · b = leaves, leaf length m, width/length, lod ·
+// c = outer/inner pitch (rad from upright), cup, ruffle · d = head closure, variant, stress, seed · e.x = curl.
+// Leaf i sits at the golden angle; a leaf is a grid over (u across -1..1, v base..tip 0..1) swept along a
+// constant-curvature midrib, cupped and ruffled toward its edge. Hearts stand up and, as a head closes, fold over.
+struct CropIn { @location(0) a: vec4<f32>, @location(1) b: vec4<f32>, @location(2) c: vec4<f32>, @location(3) d: vec4<f32>, @location(4) e: vec4<f32> };
+struct CropOut { @builtin(position) pos: vec4<f32>, @location(0) w: vec3<f32>, @location(1) n: vec3<f32>, @location(2) uvo: vec3<f32>, @location(3) @interpolate(flat) vsd: vec4<f32> };
+struct CropV { p: vec3<f32>, n: vec3<f32>, uvo: vec3<f32>, leaf: f32, ok: bool };
+
+fn crop_env(v: f32) -> f32 { return 0.45 + 0.6 * sin(PI * clamp(v * 0.9 + 0.05, 0.0, 1.0)); }
+/// Blade half-width (of the full width): obovate, widest past the middle, on a short petiole.
+fn crop_blade(v: f32) -> f32 {
+  let s = pow(max((v - 0.12) / 0.88, 0.0), 0.75);
+  return max(2.0 * sqrt(max(s * (1.0 - s), 0.0)), 0.1 * (1.0 - smoothstep(0.2, 0.35, v)));
+}
+/// Leaves cut per pixel (fs_crop_cut): carrot fronds, toothed herbs and strawberry, weeds. The rest are drawn
+/// with their outline in the geometry and no discard, so hidden leaf layers are rejected before shading.
+fn crop_is_cut(var_: f32) -> bool { let k = u32(var_ + 0.5); return k == 4u || k == 8u || k == 9u || k == 10u; }
+/// Outline of a cut leaf over its envelope, the margin frilled by `frill` and toothed.
+fn crop_outline(v: f32, u0: f32, frill: f32, seed: f32) -> f32 {
+  var o = crop_blade(v);
+  o *= 1.0 - 0.07 * frill * (1.0 + sin(v * 55.0 + seed * 9.0 + sign(u0) * 1.7)) - 0.05 * frill * sin(v * 130.0 + seed * 3.0);
+  return o / crop_env(v);
+}
+/// What every point of leaf `i` shares (computed once a vertex, not once per surface sample).
+struct CropLeaf { o: f32, len: f32, closing: f32, a0: f32, k: f32, rad: vec3<f32>, lat: vec3<f32>, strap: f32, cut: bool, base: f32, i: f32 };
+fn crop_leafk(i: f32, ci: CropIn) -> CropLeaf {
+  var l: CropLeaf;
+  l.i = i;
+  l.o = 1.0 - i / max(ci.b.x - 1.0, 1.0);            // 1 outermost (oldest) … 0 the heart
+  let phi = i * 2.39996 + ci.d.w * 6.2832;
+  l.len = ci.b.y * (0.45 + 0.55 * l.o);
+  l.closing = ci.d.x * pow(1.0 - l.o, 1.3);
+  l.a0 = mix(mix(ci.c.y, ci.c.x, l.o * l.o), -0.25, l.closing);
+  let k = ci.e.x * (0.3 + 0.7 * l.o) - ci.d.x * 1.6 * pow(1.0 - l.o, 1.5);
+  l.k = select(k, 1e-3, abs(k) < 1e-3);
+  l.rad = vec3(cos(phi), 0.0, sin(phi));
+  l.lat = vec3(-l.rad.z, 0.0, l.rad.x);
+  l.strap = step(ci.b.z, 0.2);
+  l.cut = crop_is_cut(ci.d.y);
+  l.base = (0.012 + 0.03 * l.o) * ci.b.y / 0.2;
+  return l;
+}
+fn crop_leaf(l: CropLeaf, u0: f32, v: f32, ci: CropIn) -> vec3<f32> {
+  let a = l.a0 + l.k * v;
+  let ca = cos(a); let sa = sin(a);
+  let r = l.len * (cos(l.a0) - ca) / l.k;
+  let y = l.len * (sa - sin(l.a0)) / l.k;
+  // the blade outline itself, or for cut leaves a loose envelope (fs_crop_cut cuts inside it); straps keep their width
+  let wv = ci.b.z * l.len * 0.5 * mix(select(crop_blade(v), crop_env(v), l.cut), 1.0 - pow(sat(v), 6.0), l.strap);
+  let up = vec3(0.0, sa, 0.0) - l.rad * ca;          // upper face of the midrib
+  let cup = ci.c.z * u0 * u0 * wv * (1.0 + 2.0 * l.closing);
+  let ruf = ci.c.w * wv * u0 * u0 * v * sin(u0 * 9.0 + v * 13.0 + l.i * 3.7) * (0.6 + 0.4 * sin(v * 23.0 + l.i));
+  let sway = sin(u.cam.w * 2.1 + ci.d.w * 40.0 + l.i) * (0.004 + 0.012 * u.env.z / 40.0) * v * v * l.len / 0.15;
+  return l.rad * (l.base + r) + vec3(0.0, y, 0.0) + l.lat * (u0 * wv + sway) + up * (cup + ruf);
+}
+/// A flower head instance (b.x = 0): petals 0..P-1 fanned around the top of a stem, then the stem (index P).
+/// a.w = packed petal colour · b.y petal length · b.z petal width/length · c.x pitch · c.z cup · d.x bud (petals
+/// held up) · e.x curl · e.y P · e.z stem height. Reuses the leaf surface (`crop_leaf`).
+fn crop_flower(i: f32, u0: f32, v: f32, ci: CropIn) -> vec3<f32> {
+  let h = ci.e.z;
+  let sway = vec2(sin(u.cam.w * 1.7 + ci.d.w * 30.0), cos(u.cam.w * 1.3 + ci.d.w * 21.0)) * 0.02 * (0.3 + u.env.z / 40.0) * h;
+  let lean = vec2(sin(ci.d.w * 40.0), cos(ci.d.w * 40.0)) * 0.08 * h;
+  if i >= ci.e.y { // the stem
+    let t = v * v;
+    let w = 0.0035 + 0.002 * (1.0 - v);
+    return vec3(u0 * w + (lean.x + sway.x) * t, v * h, (lean.y + sway.y) * t);
+  }
+  var l: CropLeaf;
+  l.i = i; l.o = 1.0;
+  l.len = ci.b.y * (0.9 + 0.2 * hash2(vec2(i, ci.d.w * 91.0)));
+  let phi = i / ci.e.y * 2.0 * PI + ci.d.w * 6.2832;
+  l.rad = vec3(cos(phi), 0.0, sin(phi));
+  l.lat = vec3(-l.rad.z, 0.0, l.rad.x);
+  l.closing = ci.d.x;
+  l.a0 = mix(ci.c.x, 0.12, ci.d.x); // a bud holds its petals up
+  l.k = select(ci.e.x, 1e-3, abs(ci.e.x) < 1e-3);
+  l.strap = step(ci.b.z, 0.2); l.cut = false; l.base = 0.0;
+  return vec3(lean.x + sway.x, h, lean.y + sway.y) + crop_leaf(l, u0, v, ci);
+}
+fn crop_vert(vid: u32, ci: CropIn, far: bool) -> CropV {
+  var o: CropV;
+  let g = select(vec2(5u, 9u), vec2(3u, 4u), far); // render.rs CROP_GRIDS; indexed, one invocation a grid point
+  let per = (g.x + 1u) * (g.y + 1u);
+  let leaf = vid / per;
+  let flower = ci.b.x < 0.5;
+  o.ok = f32(leaf) < select(ci.b.x, ci.e.y + 1.0, flower);
+  if !o.ok { return o; }
+  let q = vid % per;
+  let u0 = f32(q % (g.x + 1u)) / f32(g.x) * 2.0 - 1.0;
+  let v0 = f32(q / (g.x + 1u)) / f32(g.y);
+  if flower {
+    let fi = f32(leaf);
+    let fp = crop_flower(fi, u0, v0, ci);
+    let fu = crop_flower(fi, u0 + 0.02, v0, ci) - fp;
+    let fv = crop_flower(fi, u0, v0 + 0.02, ci) - fp;
+    o.p = ci.a.xyz + fp;
+    o.n = normalize(cross(fu, fv) + vec3(0.0, 1e-6, 0.0));
+    o.uvo = vec3(u0, v0, select(2.0, 3.0, fi >= ci.e.y)); // 2 petal, 3 stem (leaves use 0..1)
+    o.leaf = hash2(vec2(fi, ci.d.w * 97.0));
+    return o;
+  }
+  let i = ci.b.x - 1.0 - f32(leaf); // the heart first: it is in front from above, so the depth test culls what it hides
+  let lk = crop_leafk(i, ci);
+  let p = crop_leaf(lk, u0, v0, ci);
+  let pu = crop_leaf(lk, u0 + 0.02, v0, ci) - p;
+  let pv = crop_leaf(lk, u0, v0 + 0.02, ci) - p;
+  o.p = ci.a.xyz + p;
+  o.n = normalize(cross(pu, pv) + vec3(0.0, 1e-6, 0.0));
+  o.uvo = vec3(u0, v0, 1.0 - i / max(ci.b.x - 1.0, 1.0));
+  o.leaf = hash2(vec2(i, ci.d.w * 97.0));
+  return o;
+}
+@vertex fn vs_crop(@builtin(vertex_index) vid: u32, ci: CropIn) -> CropOut {
+  let c = crop_vert(vid, ci, ci.b.w > 0.5);
+  if !c.ok { return CropOut(vec4(0.0, 0.0, -2.0, 1.0), vec3(0.0), vec3(0.0, 1.0, 0.0), vec3(0.0), vec4(0.0)); }
+  return CropOut(u.vp * vec4(c.p, 1.0), c.p, c.n, c.uvo, vec4(ci.d.y, ci.d.z, c.leaf, select(ci.c.w, ci.a.w, ci.b.x < 0.5)));
+}
+/// Cut-outs inside the leaf envelope: the blade outline (straps excepted), carrot fronds divided into pinnae,
+/// toothed margins on strawberry, mint and basil (strawberry split into three leaflets), dandelion-like weeds.
+fn crop_cut(var_: u32, uv: vec2<f32>, frill: f32, seed: f32) -> bool {
+  let au = abs(uv.x);
+  if var_ == 6u { return false; }
+  if var_ == 4u { return au > 0.08 && au > (0.2 + 0.8 * sin(PI * fract(uv.y * 7.0))) * (1.0 - uv.y * 0.5) * 0.8; }
+  var o = crop_outline(uv.y, uv.x, frill, seed);
+  if var_ == 8u || var_ == 9u { o *= 1.0 - 0.1 * abs(sin(uv.y * 34.0)); }
+  if var_ == 10u { o *= 0.45 + 0.55 * smoothstep(0.15, 0.85, fract(uv.y * 5.0 + 0.2)); } // runcinate lobes
+  if au > o { return true; }
+  return var_ == 9u && uv.y > 0.42 && abs(au - 0.36 * o) < 0.05 * (uv.y - 0.42) * 3.0;
+}
+@fragment fn fs_crop(in: CropOut, @builtin(front_facing) ff: bool) -> FOut { return crop_shade(in, ff); }
+@fragment fn fs_crop_cut(in: CropOut, @builtin(front_facing) ff: bool) -> FOut {
+  if crop_cut(u32(in.vsd.x + 0.5), in.uvo.xy, in.vsd.w, in.vsd.z) { discard; }
+  return crop_shade(in, ff);
+}
+/// Petals and stems of flower heads: the species' colour, darker and warmer where the petals meet (a disc or a
+/// throat; not on spikes), faint veins, light through thin petals.
+fn crop_flower_shade(in: CropOut, ff: bool) -> FOut {
+  let uv = in.uvo.xy;
+  let k = u32(in.vsd.w + 0.5);
+  let petal = vec3(f32((k >> 16u) & 255u), f32((k >> 8u) & 255u), f32(k & 255u)) / 255.0;
+  var c = vec3(0.22, 0.38, 0.12); // stem
+  if in.uvo.z < 2.5 {
+    c = petal * (0.86 + 0.2 * vnoise(uv * vec2(4.0, 12.0) + in.vsd.z * 9.0)) * (0.92 + 0.08 * cos(uv.x * 18.0));
+    if u32(in.vsd.x + 0.5) == 11u { c = mix(mix(vec3(0.35, 0.22, 0.06), petal * 0.5, 0.3), c, smoothstep(0.06, 0.24, uv.y)); }
+  }
+  c = mix(c, vec3(0.42, 0.3, 0.14), sat(in.vsd.y * 1.5) * 0.7); // wilting
+  var alb = mix(srgb(c), srgb(vec3(0.28, 0.2, 0.1)), sat(u.season.w));
+  var n = normalize(in.n);
+  if !ff { n = -n; }
+  let v = normalize(u.cam.xyz - in.w);
+  let l = u.light.xyz;
+  let vis = shadow_fast(in.w, n);
+  var col = brdf_direct(alb, vec3(0.04), 0.5, n, v, l) * u.light_rad.rgb * vis;
+  col += alb * u.light_rad.rgb * (pow(sat(dot(-v, l)), 4.0) * 0.7 + sat(dot(-n, l)) * 0.4) * vis * 0.9 / PI;
+  let ind = alb * sh_irr(n) * mix(0.6, 1.0, uv.y);
+  col = snowy(col + ind, sat(n.y) * 0.5);
+  if distance(in.w, u.cam.xyz) > 25.0 { col = fogged(col, in.w); }
+  return FOut(vec4(col, 1.0), vec4(oct_enc(n), 0.0, 0.5), vec4(ind, 1.0));
+}
+fn crop_shade(in: CropOut, ff: bool) -> FOut {
+  if in.uvo.z > 1.5 { return crop_flower_shade(in, ff); }
+  let uv = in.uvo.xy; let o = in.uvo.z; let au = abs(uv.x);
+  let var_ = u32(in.vsd.x + 0.5);
+  let stress = in.vsd.y; let hs = in.vsd.z;
+  // palette (sRGB): outer leaf, heart, veins
+  var outer = vec3(0.33, 0.52, 0.16); var heart = vec3(0.72, 0.84, 0.36); var vein = vec3(0.78, 0.86, 0.55);
+  var rough = 0.55; var f0 = 0.04;
+  switch var_ {
+    case 1u: { outer = vec3(0.25, 0.37, 0.31); heart = vec3(0.6, 0.72, 0.38); vein = vec3(0.66, 0.74, 0.58); rough = 0.58; } // cabbage: waxy bloom
+    case 2u: { outer = vec3(0.15, 0.28, 0.21); heart = vec3(0.3, 0.45, 0.26); vein = vec3(0.45, 0.58, 0.42); rough = 0.42; }       // kale
+    case 3u: { outer = vec3(0.11, 0.28, 0.07); heart = vec3(0.24, 0.44, 0.12); vein = vec3(0.35, 0.52, 0.2); rough = 0.32; }        // spinach: glossy
+    case 4u: { outer = vec3(0.19, 0.4, 0.1); heart = vec3(0.3, 0.52, 0.16); vein = vec3(0.3, 0.5, 0.16); }                          // carrot fronds
+    case 5u: { outer = vec3(0.17, 0.3, 0.11); heart = vec3(0.28, 0.42, 0.14); vein = vec3(0.6, 0.06, 0.13); rough = 0.45; }         // beetroot: red veins
+    case 6u: { outer = vec3(0.33, 0.49, 0.35); heart = vec3(0.42, 0.58, 0.36); vein = vec3(0.4, 0.55, 0.38); rough = 0.35; f0 = 0.05; } // allium
+    case 7u: { outer = vec3(0.19, 0.36, 0.12); heart = vec3(0.28, 0.46, 0.16); vein = vec3(0.35, 0.5, 0.22); }                      // potato
+    case 8u: { outer = vec3(0.22, 0.45, 0.13); heart = vec3(0.35, 0.58, 0.18); vein = vec3(0.4, 0.6, 0.25); rough = 0.5; }          // herbs
+    case 9u: { outer = vec3(0.15, 0.32, 0.08); heart = vec3(0.26, 0.45, 0.13); vein = vec3(0.32, 0.48, 0.2); rough = 0.5; }         // strawberry
+    case 10u: { outer = vec3(0.17, 0.33, 0.08); heart = vec3(0.24, 0.42, 0.1); vein = vec3(0.3, 0.45, 0.15); rough = 0.6; }         // weeds
+    case 12u: { outer = vec3(0.38, 0.45, 0.36); heart = vec3(0.45, 0.52, 0.42); vein = vec3(0.45, 0.52, 0.42); rough = 0.6; }       // lavender: grey-green
+    case 13u: { outer = vec3(0.2, 0.34, 0.3); heart = vec3(0.3, 0.45, 0.34); vein = vec3(0.5, 0.6, 0.5); rough = 0.45; }           // hosta: blue-green
+    case 14u: { outer = vec3(0.1, 0.22, 0.08); heart = vec3(0.18, 0.32, 0.1); vein = vec3(0.25, 0.38, 0.15); rough = 0.35; }       // rose: dark, glossy
+    default: {}
+  }
+  var c = mix(outer, heart, pow(1.0 - o, 1.4));
+  if var_ == 13u { c = mix(c, vec3(0.85, 0.86, 0.66), smoothstep(0.78, 0.92, au)); } // the hosta's cream margin
+  // lettuce and cabbage outer leaves flush purple-grey toward the rim (as in the scan)
+  if var_ <= 1u { c = mix(c, vec3(0.38, 0.26, 0.3), smoothstep(0.65, 1.0, au) * o * (0.35 + 0.4 * hs)); }
+  // petiole: paler, or red on beetroot
+  c = mix(c, select(vec3(0.7, 0.78, 0.55), vein, var_ == 5u), smoothstep(0.16, 0.0, uv.y) * select(0.0, 1.0, var_ <= 5u));
+  // veins: midrib and curving secondaries; allium straps are plain
+  let mid = smoothstep(0.07, 0.0, au) * step(uv.y, 0.96);
+  let sec = smoothstep(0.045, 0.0, abs(fract(uv.y * 6.0 - au * 1.8 + hs) - 0.5) - 0.44) * smoothstep(0.1, 0.3, au) * (1.0 - au);
+  c = mix(c, vein, (mid * 0.75 + sec * select(0.3, 0.08, var_ == 5u)) * select(0.0, 1.0, var_ != 4u && var_ != 6u));
+  // blistered savoy cells on cabbage and kale, fine mottling on everything
+  let blister = vnoise(uv * vec2(9.0, 14.0) + hs * 17.0);
+  c *= 0.86 + 0.28 * blister;
+  // drought, hunger and disease: yellowing, then browning from the margins in
+  c = mix(c, vec3(0.62, 0.56, 0.22), sat(stress * 1.3) * 0.6);
+  c = mix(c, vec3(0.32, 0.22, 0.11), sat(stress * 2.0 - 1.0) * smoothstep(0.55, 1.0, au + (1.0 - uv.y) * 0.25));
+  var alb = srgb(c);
+  alb = mix(alb, srgb(vec3(0.28, 0.2, 0.1)), sat(u.season.w)); // frost or runoff scorch
+  var n = normalize(in.n);
+  if !ff { n = -n; }
+  if var_ == 1u || var_ == 2u { n = normalize(n + vec3(blister - 0.5, 0.0, fract(blister * 7.3) - 0.5) * 0.4); }
+  let v = normalize(u.cam.xyz - in.w);
+  let l = u.light.xyz;
+  let vis = shadow_fast(in.w, n);
+  let ao = mix(0.3, 1.0, sat(uv.y * 0.7 + o * 0.6));
+  var col = brdf_direct(alb, vec3(f0), rough, n, v, l) * u.light_rad.rgb * vis;
+  let thin = select(0.75, 0.25, var_ == 1u || var_ == 2u || var_ == 6u); // brassica and allium leaves are thick
+  let trans = (pow(sat(dot(-v, l)), 4.0) * 0.7 + sat(dot(-n, l)) * 0.3) * vis * thin; // light through the leaf
+  col += alb * vec3(1.15, 1.3, 0.55) * u.light_rad.rgb * trans / PI;
+  let ind = alb * sh_irr(n) * ao;
+  col += ind;
+  col = snowy(col, sat(n.y) * 0.5);
+  if distance(in.w, u.cam.xyz) > 25.0 { col = fogged(col, in.w); } // nearer, the haze is under 1 %: skip the sky lookup
+  return FOut(vec4(col, 1.0), vec4(oct_enc(n), 0.0, rough), vec4(ind, 1.0));
+}
+struct CropSOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32>, @location(1) @interpolate(flat) k: vec3<f32> };
+@vertex fn vs_shadow_crop(@builtin(vertex_index) vid: u32, ci: CropIn) -> CropSOut {
+  let c = crop_vert(vid, ci, true);
+  if !c.ok { return CropSOut(vec4(0.0, 0.0, -2.0, 1.0), vec2(0.0), vec3(0.0)); }
+  return CropSOut(cascade.vp * vec4(c.p, 1.0), c.uvo.xy, vec3(ci.d.y, ci.c.w, c.leaf));
+}
+@fragment fn fs_shadow_crop(in: CropSOut) { if crop_is_cut(in.k.x) && crop_cut(u32(in.k.x + 0.5), in.uv, in.k.y, in.k.z) { discard; } }
+
+// ---------- greenhouse glazing: see-through panes reflecting the sky (Fresnel), with a film of grime toward
+// the bottom of each pane, duller after frost or runoff ----------
+@fragment fn fs_glass(in: MOut) -> @location(0) vec4<f32> {
+  let v = normalize(u.cam.xyz - in.w);
+  var n = normalize(in.n);
+  if dot(n, v) < 0.0 { n = -n; }
+  let f = fresnel(max(dot(n, v), 0.0), 0.04);
+  let r = reflect(-v, n);
+  var refl = sky_rad(normalize(vec3(r.x, max(r.y, 0.02), r.z)));
+  refl += min(u.light_rad.rgb * d_ggx(sat(dot(n, normalize(u.light.xyz + v))), 0.004) * 0.25, vec3(30000.0)) * shadow_fast(in.w, n); // f16-safe glint
+  // grime collects low on each wall pane (panes run from the dwarf wall up); roofs stay cleaner
+  let low = (1.0 - smoothstep(0.0, 0.6, in.w.y - 0.45)) * select(1.0, 0.3, abs(n.y) > 0.3);
+  let dirt = 0.05 + 0.12 * low * smoothstep(0.3, 0.8, fbm(in.w.xz * 1.3 + in.w.y * 2.0)) + 0.12 * sat(u.season.w);
+  let haze = srgb(vec3(0.62, 0.66, 0.6)) * (sh_irr(n) + u.light_rad.rgb * 0.05);
+  return vec4(refl * f + haze * dirt, sat(f + dirt));
 }
 
 // ---------- sky ----------
@@ -1016,7 +1297,9 @@ fn leaf_mask(uv: vec2<f32>, seed: f32, kind: f32) -> vec3<f32> {
   if sd > 0.99998 && u.sun.y > -0.02 {
     let r = sqrt(max(0.0, 1.0 - (1.0 - sd) / (1.0 - 0.99998)));
     let tsun = atmo_transmittance(vec3(0.0, R_GROUND + 2.0, 0.0), normalize(u.sun.xyz));
-    c += tsun * u.light_rad.w * 4000.0 * (0.4 + 0.6 * r);
+    // capped under the f16 render target's 65504: past that it stores infinity, which tone-maps to black and
+    // left a dark disc inside its bloom (an "eclipse"). 30000 still saturates to white after exposure.
+    c += min(tsun * u.light_rad.w * 4000.0 * (0.4 + 0.6 * r), vec3(30000.0));
   }
   // stars and moon at night
   if u.misc.z > 0.0 && rd.y > 0.0 {
@@ -1373,7 +1656,7 @@ const CAR_METAL = array<f32, 18>(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 0.
   let fr = frost_at(0.0, false) * sat(n.y + 0.6); // screens rime over on cold clear nights
   if fr > 0.3 { cover = max(cover, fr); c = frosty(vec3(0.3), fr, wp); rough = 0.6; }
   let lit = srgb(c) * (sh_irr(n) + u.light_rad.rgb * vis * sat(dot(n, u.light.xyz)) / PI);
-  let spec = u.light_rad.rgb * d_ggx(sat(dot(n, normalize(u.light.xyz + v))), max(rough * rough, 0.0004)) * f * vis * 0.25;
+  let spec = min(u.light_rad.rgb * d_ggx(sat(dot(n, normalize(u.light.xyz + v))), max(rough * rough, 0.0004)) * f * 0.25, vec3(30000.0)) * vis; // f16-safe glint
   // premultiplied: out = src + dst * (1 - a); dst is the cabin seen through tint * (1 - f)
   let trans = select(tint * (1.0 - f) * (1.0 - cover), vec3(0.0), far);
   let a = 1.0 - luma(trans);

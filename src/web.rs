@@ -459,7 +459,11 @@ impl Game {
         if fresh {
             self.props_t = 0.0;
             self.props.clear();
-            crate::props::world_props(&self.w, &mut self.props);
+            let opaque = crate::props::world_props(&self.w, &mut self.props);
+            self.gpu.props_opaque = opaque as u32;
+            let mut crops = Vec::new();
+            let groups = crate::props::crops(&self.w, eye, self.gpu.quality, &mut crops);
+            self.gpu.set_crops(&crops, groups);
         }
         crate::props::live_props(&self.w, &mut op);
         let dog = self.w.x.life.dog.as_ref().map(|d| (crate::props::dog_pose(d), eye.distance(Vec3::new(d.x, 0.4, d.z))));
@@ -890,6 +894,14 @@ impl Game {
     /// Graphics quality tier: 0 low, 1 medium (iGPU default), 2 high.
     pub fn set_quality(&mut self, q: u32) {
         self.gpu.set_quality(q);
+    }
+    /// Ground textures (tools/groundbake): two square RGBA layers, lawn and gravel, height in alpha.
+    pub fn set_ground_textures(&mut self, lawn: &[u8], gravel: &[u8], size: u32) {
+        self.gpu.set_ground(&[lawn, gravel], size);
+    }
+    /// Dev: the sun's direction [x, y, z] (aim the camera at it in checks).
+    pub fn dev_sun(&self) -> Vec<f32> {
+        crate::sim::sun_dir(self.w.lat, self.w.game_min).to_array().to_vec()
     }
     /// Dev: skip render passes (bit mask, see Gpu::skip) for A/B profiling.
     pub fn dev_skip(&mut self, mask: u32) {

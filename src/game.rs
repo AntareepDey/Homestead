@@ -26,7 +26,8 @@ pub const PANEL: Vec2 = Vec2::new(26.4, 3.5); // under the carport, by the garag
 pub const FRIDGE: Vec2 = Vec2::new(39.6, 12.9); // the back door, across the back porch
 pub const BOWLS: Vec2 = Vec2::new(38.4, 21.6); // beside the rear bay
 pub const RUTH: Vec2 = Vec2::new(0.8, 40.0);
-pub const SHED_DOOR: Vec2 = Vec2::new(94.5, 6.0);
+pub const SHED_DOOR: Vec2 = Vec2::new(98.0, 2.2); // the ledged door on the south gable
+pub const POTTING: Vec2 = Vec2::new(74.3, 8.0); // the potting bench, inside the greenhouse's east end
 pub const GH_DOOR: Vec2 = Vec2::new(61.6, 8.0);
 pub const STAND: Vec2 = Vec2::new(1.0, 5.0);
 pub const DROP: Vec2 = Vec2::new(6.0, 5.0); // deliveries on the driveway
@@ -68,6 +69,7 @@ pub struct Ext {
     pub water_today: f32,
     pub bed_water: Vec<f32>,
     pub breaker_off: bool,
+    pub hints: u32, // place introductions already shown (World::place_hints)
     pub fines_day: i64,
     pub appeal_hist: Vec<f32>,
     pub started: bool,
@@ -843,13 +845,12 @@ impl World {
             }
             return true;
         }
+        if near(POTTING, 1.8) && !self.x.story.has(21) {
+            self.story_trigger(Trigger::Greenhouse);
+            self.x.garden.seeds.push((garden::HERITAGE_TOMATO as u8, 5));
+            return true;
+        }
         if near(GH_DOOR, 2.5) {
-            let clean = (10..14).map(|s| self.clean_cache[s]).sum::<f32>() / 4.0;
-            if clean > 60.0 && !self.x.story.has(21) {
-                self.story_trigger(Trigger::Greenhouse);
-                self.x.garden.seeds.push((garden::HERITAGE_TOMATO as u8, 5));
-                return true;
-            }
             let gh = &mut self.x.garden.gh;
             gh.vents = !gh.vents;
             self.events.push(format!("TOAST:Greenhouse vents {} ({:.0}°C inside)", if gh.vents { "opened" } else { "closed" }, gh.t));
@@ -1577,6 +1578,21 @@ impl World {
     }
 
     /// Hints for the newer interactions (shown when nothing else is prompting).
+    /// The first time you walk up to the greenhouse, the shed or the compost bays: what each is for.
+    pub fn place_hints(&mut self) {
+        const PLACES: [(Vec2, f32, &str); 3] = [
+            (Vec2::new(69.0, 8.0), 8.5, "The greenhouse: raise seedlings and tender crops on the benches, safe from frost. Open the vents on warm days (E at the door): heat and damp bring mildew. On frosty nights run the heater (Phone › Garden)."),
+            (Vec2::new(98.0, 4.0), 4.5, "The tool shed: your mowers live here. Swap between them at the door (R). It's still full of the last owner's things; clearing it out (E) turns up a few."),
+            (Vec2::new(97.0, 11.0), 3.5, "The compost bays: tip grass clippings (greens) and raked leaves (browns) here and turn the heap (E). About two parts browns to one of greens rots down into compost for the beds."),
+        ];
+        let p = self.pos.xz();
+        for (k, (at, r, text)) in PLACES.iter().enumerate() {
+            if self.x.hints & (1 << k) == 0 && p.distance(*at) < *r {
+                self.x.hints |= 1 << k;
+                self.events.push(format!("TOAST:{text}"));
+            }
+        }
+    }
     pub fn hint2(&self, fwd: Vec3) -> Option<String> {
         let p = self.pos.xz();
         let ahead = p + fwd.xz();
@@ -1607,6 +1623,9 @@ impl World {
         }
         if near(SHED_DOOR, 2.5) && !self.x.story.has(20) {
             return Some("E: clear out the shed".into());
+        }
+        if near(POTTING, 1.8) && !self.x.story.has(21) {
+            return Some("E: look through the potting bench".into());
         }
         if near(GH_DOOR, 2.5) {
             return Some(format!("E: greenhouse vents ({:.0}°C inside, {})", self.x.garden.gh.t, if self.x.garden.gh.vents { "open" } else { "closed" }));
@@ -1788,8 +1807,20 @@ mod tests {
         w.x.garden.beds[b].weeds = 0.5;
         run(&mut w, 0, 1, Input { interact: true, ..Default::default() });
         assert!(w.x.garden.beds[b].weeds < 0.5, "hands weed");
-        // seeds: plant in a vegetable bed
-        at(&mut w, 79.7, 9.0, 0.0, -1.2);
+        // the greenhouse is walk-in: straight through the door gap at the west end, then along the path
+        at(&mut w, 60.0, 8.0, 0.0, 0.0);
+        run(&mut w, 0, 150, Input { fwd: 1.0, ..Default::default() });
+        assert!(w.pos.x > 64.0 && (w.pos.z - 8.0).abs() < 1.0, "into the greenhouse: {:?}", w.pos);
+        at(&mut w, 60.0, 5.0, 0.0, 0.0); // but not through its glass
+        run(&mut w, 0, 150, Input { fwd: 1.0, ..Default::default() });
+        assert!(w.pos.x < 62.0, "walked through the glass: {:?}", w.pos);
+        // the raised beds are solid: walking at one stops at its frame
+        at(&mut w, 77.5, 9.0, 0.0, 0.0);
+        run(&mut w, 0, 90, Input { fwd: 1.0, ..Default::default() });
+        assert!(w.pos.x > 78.2 && w.pos.x < 78.75, "walked into the bed: x = {}", w.pos.x);
+        // seeds: plant in a cleared vegetable bed, reaching in from the path (the raised beds are solid)
+        w.x.garden.plants.retain(|p| p.bed != 0);
+        at(&mut w, 78.55, 9.0, 0.0, -1.0);
         let p0 = w.x.garden.plants.len();
         run(&mut w, T_SEEDS, 4, use_());
         assert!(w.x.garden.plants.len() > p0, "planted");

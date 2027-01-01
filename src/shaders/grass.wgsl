@@ -38,7 +38,7 @@ fn bake_blade(cx: i32, cz: i32, b: u32, lod: u32, nc: vec2<f32>, t: vec4<u32>) -
   let fa = fract(mix(hash2(seed + 5.0), vc.y, 0.5)) * 6.2832;
   let h = f32(t.r) / 1000.0 * (0.65 + 0.7 * hashu(ux, uz, b * 16u + 5u)) * (0.85 + 0.3 * vc.y);
   let wide = nc.y / nc.x * sat(nc.x - f32(b)); // the cell's last blade fades out by narrowing
-  let w0 = (0.0035 + 0.003 * hash2(seed + 9.0)) * wide;
+  let w0 = (0.003 + 0.0026 * hash2(seed + 9.0)) * wide;
   // lean: mower stripes, clump, randomness, wind gusts, flutter, trampling
   let ss = f32(t.b & 63u) / 63.0;
   var lean = stripe_dir(t.b >> 6u) * ss * 0.55 + (hash22(vec2(vc.y, 1.0)) - 0.5) * 0.45 + (jit - 0.5) * 0.3;
@@ -57,8 +57,14 @@ fn bake_blade(cx: i32, cz: i32, b: u32, lod: u32, nc: vec2<f32>, t: vec4<u32>) -
     lean += vec2(cos(tr.y), sin(tr.y)) * f * 1.7 + (jit - 0.5) * f * 0.6;
   }
   // colour (display-referred; linearised in the vertex shader)
+  // a real lawn (Models/Grass renders): olive to yellow-green blades, clumps of each, a few dry straw blades even when
+  // healthy, more as it suffers
   let hp = f32(t.g) / 255.0;
-  var c = mix(vec3(0.45, 0.38, 0.2), vec3(0.12, 0.25, 0.055), hp * (1.0 - 0.8 * u.env.y));
+  // each blade takes the lawn photo's colour at its root (Grass004; the ground under it samples the same), display-referred
+  let photo = pow(textureSampleLevel(ground_tex, ground_samp, base * 0.45, 0, 1.0).rgb, vec3(1.0 / 2.2));
+  let green = photo * vec3(0.94, 1.04, 0.88) * (0.85 + 0.3 * hash2(seed + 13.0)) * (0.9 + 0.2 * vc.y);
+  var c = mix(vec3(0.45, 0.38, 0.2), green, hp * (1.0 - 0.8 * u.env.y));
+  if hash2(seed + 17.0) < 0.04 + 0.2 * (1.0 - hp) { c = mix(vec3(0.58, 0.52, 0.3), vec3(0.47, 0.42, 0.24), hash2(seed + 19.0)); }
   if (t.a & 15u) == 1u { c = mix(c, vec3(0.32, 0.33, 0.14), 0.4); }
   c *= (0.8 + 0.35 * vc.y) * (0.85 + 0.3 * vec3(hash2(seed + 7.0), hash2(seed + 8.0), 0.5));
   var flower = 0.0;
@@ -197,7 +203,7 @@ struct GrOut {
   let vis = in.a.x;
   // lighter midrib, darker translucent edges
   let col = in.col * (1.0 + 0.18 * smoothstep(0.3, 0.0, abs(in.xs)) - 0.12 * smoothstep(0.7, 1.0, abs(in.xs)));
-  var c = brdf_direct(col, vec3(0.025), 0.55, n, v, l) * u.light_rad.rgb * vis;
+  var c = brdf_direct(col, vec3(0.035), 0.42, n, v, l) * u.light_rad.rgb * vis; // waxy cuticle: a soft sheen
   // translucency: backlit blades glow
   let back = (pow(sat(dot(-v, l)), 4.0) * 0.7 + 0.1) * sat(-dot(n, l) + 0.3) * in.a.z;
   c += col * vec3(1.15, 1.3, 0.55) * u.light_rad.rgb * back * vis / PI;

@@ -258,6 +258,11 @@ struct Layouts {
     exp: wgpu::BindGroupLayout,
 }
 
+/// Ground texture array (set_ground): side and mip count.
+const GROUND_N: u32 = 1024;
+const GROUND_MIPS: u32 = 11;
+/// Crop leaf grids (quads across, along): near, far. Must match `crop_vert` in scene.wgsl.
+const CROP_GRIDS: [(u32, u32); 2] = [(5, 9), (3, 4)];
 pub struct Gpu {
     _instance: wgpu::Instance, // Chromium aborts mapAsync once the instance is gone
     surface: wgpu::Surface<'static>,
@@ -310,6 +315,20 @@ pub struct Gpu {
     /// slowly changing props (plants, placed items, hedge growth…): uploaded only when rebuilt
     props_vb: wgpu::Buffer,
     props_n: u32,
+    /// props vertices [0, props_opaque) are opaque; the rest is glass (the greenhouse roof vents)
+    pub props_opaque: u32,
+    /// instanced crop plants (props.rs `crops`): group sizes [near many-leaved, near few, far many, far few]
+    /// greenhouse glazing (mesh.rs `greenhouse`), blended over everything opaque
+    glass_vb: wgpu::Buffer,
+    glass_n: u32,
+    p_glass: wgpu::RenderPipeline,
+    crop_vb: wgpu::Buffer,
+    crop_ib: wgpu::Buffer,
+    ground: wgpu::Texture,
+    crop_n: [u32; 4],
+    p_crop: wgpu::RenderPipeline,
+    p_crop_cut: wgpu::RenderPipeline,
+    p_sh_crop: wgpu::RenderPipeline,
     /// the dog: static quantized mesh (once its assets have been fetched), posed per frame by a uniform (scene.wgsl vs_dog)
     dog: Option<DogGpu>,
     bgl_dog: wgpu::BindGroupLayout,
@@ -524,6 +543,8 @@ impl Gpu {
             ent(23, f, txf()),
             ent(24, f, txf()),
             ent(26, f, txf()),
+            ent(27, vf, tx(Ts::Float { filterable: true }, Td::D2Array, false)), // ground textures (lawn, gravel)
+            ent(28, vf, samp_f()),
         ]);
         let bgl_sg = mk_bgl(&[ent(0, vf, ub()), ent(1, v, tx(Ts::Uint, Td::D2, false)), ent(11, v, ub())]);
         let bgl_ginst = mk_bgl(&[ent(3, v, sb(true))]);
@@ -538,6 +559,8 @@ impl Gpu {
             ent(9, c, tx(Ts::Float { filterable: true }, Td::D3, false)),
             ent(10, c, samp_f()),
             ent(20, c, tx(Ts::Float { filterable: false }, Td::D2, false)),
+            ent(27, c, tx(Ts::Float { filterable: true }, Td::D2Array, false)),
+            ent(28, c, samp_f()),
         ]);
         let bgl_cull1 = mk_bgl(&[ent(13, c, sb(false)), ent(14, c, sb(false))]);
         let bgl_atmo = mk_bgl(&[ent(0, f, ub())]);
@@ -660,9 +683,21 @@ impl Gpu {
             alpha: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha, operation: wgpu::BlendOperation::Add },
         };
         let p_car_glass = rp_c(Pd { m: &sm, vs: "vs_car", fs: Some("fs_car_glass"), layout: &l_car, vb: Some(v_car.clone()), strip: false, targets: vec![ct(HDR, Some(premul)), ct(HDR, None), ct(HDR, None)], depth: msd, samples: MSAA, a2c: false }, back);
+        // see-through glazing: premultiplied over the scene, no depth or G-buffer writes (it reflects the sky itself)
+        let masked = || Some(wgpu::ColorTargetState { format: HDR, blend: None, write_mask: wgpu::ColorWrites::empty() });
+        let p_glass = rp(Pd { m: &sm, vs: "vs_mesh", fs: Some("fs_glass"), layout: &l_scene, vb: Some(v_mesh.clone()), strip: false, targets: vec![ct(HDR, Some(premul)), masked(), masked()], depth: Some((false, Less, false)), samples: MSAA, a2c: false });
         let p_sh_car = rp(Pd { m: &sm, vs: "vs_shadow_car", fs: None, layout: &l_sg, vb: Some(v_house_pos), strip: false, targets: vec![], depth: sh_d, samples: 1, a2c: false });
         let p_sh_mesh = rp(Pd { m: &sm, vs: "vs_shadow_mesh", fs: None, layout: &l_sg, vb: Some(v_mesh.clone()), strip: false, targets: vec![], depth: sh_d, samples: 1, a2c: false });
         let p_sh_leaf = rp(Pd { m: &sm, vs: "vs_shadow_leaf", fs: Some("fs_shadow_leaf"), layout: &l_sg, vb: Some(v_leaf.clone()), strip: false, targets: vec![], depth: sh_d, samples: 1, a2c: false });
+        // crops: no vertex buffer, the leaves come from the vertex index; one 80 B instance per plant
+        let v_crop = wgpu::VertexBufferLayout {
+            array_stride: std::mem::size_of::<crate::props::CropI>() as u64,
+            step_mode: wgpu::VertexStepMode::Instance,
+            attributes: &wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Float32x4, 3 => Float32x4, 4 => Float32x4],
+        };
+        let p_crop = rp(Pd { m: &sm, vs: "vs_crop", fs: Some("fs_crop"), layout: &l_scene, vb: Some(v_crop.clone()), strip: false, targets: main_t(), depth: msd, samples: MSAA, a2c: false });
+        let p_crop_cut = rp(Pd { m: &sm, vs: "vs_crop", fs: Some("fs_crop_cut"), layout: &l_scene, vb: Some(v_crop.clone()), strip: false, targets: main_t(), depth: msd, samples: MSAA, a2c: false });
+        let p_sh_crop = rp(Pd { m: &sm, vs: "vs_shadow_crop", fs: Some("fs_shadow_crop"), layout: &l_sg, vb: Some(v_crop), strip: false, targets: vec![], depth: sh_d, samples: 1, a2c: false });
         let p_sh_grass = rp(Pd { m: &sm, vs: "vs_grass_shadow", fs: None, layout: &l_sg_grass, vb: None, strip: true, targets: vec![], depth: sh_d, samples: 1, a2c: false });
         let p_lut = full(&sm, "fs_lut", &l_atmo, HDR);
         let p_sunvis = full(&sm, "fs_sunvis", &l_sv, wgpu::TextureFormat::Rgba8Unorm);
@@ -735,6 +770,42 @@ impl Gpu {
             min_filter: wgpu::FilterMode::Linear,
             ..Default::default()
         });
+        // the ground textures: trilinear and anisotropic, a placeholder colour until the JPEGs arrive (set_ground)
+        let ground = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("ground"),
+            size: wgpu::Extent3d { width: GROUND_N, height: GROUND_N, depth_or_array_layers: 2 },
+            mip_level_count: GROUND_MIPS,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8UnormSrgb,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+            texture_binding_view_dimension: Some(wgpu::TextureViewDimension::D2Array),
+        });
+        // until set_ground: a mid lawn green and a grey gravel, so nothing renders black if the JPEGs are late
+        for (li, px) in [[92u8, 112, 48, 128], [128, 124, 112, 128]].iter().enumerate() {
+            let mut n = GROUND_N;
+            for mip in 0..GROUND_MIPS {
+                let data: Vec<u8> = px.iter().copied().cycle().take((n * n * 4) as usize).collect();
+                queue.write_texture(
+                    wgpu::TexelCopyTextureInfo { texture: &ground, mip_level: mip, origin: wgpu::Origin3d { x: 0, y: 0, z: li as u32 }, aspect: wgpu::TextureAspect::All },
+                    &data,
+                    wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(4 * n), rows_per_image: Some(n) },
+                    wgpu::Extent3d { width: n, height: n, depth_or_array_layers: 1 },
+                );
+                n = (n / 2).max(1);
+            }
+        }
+        let ground_v = ground.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() });
+        let ground_samp = device.create_sampler(&wgpu::SamplerDescriptor {
+            address_mode_u: wgpu::AddressMode::Repeat,
+            address_mode_v: wgpu::AddressMode::Repeat,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Linear,
+            anisotropy_clamp: 8,
+            ..Default::default()
+        });
         let shadow_samp = device.create_sampler(&wgpu::SamplerDescriptor { mag_filter: wgpu::FilterMode::Linear, min_filter: wgpu::FilterMode::Linear, compare: Some(wgpu::CompareFunction::LessEqual), ..Default::default() });
         let turf_v = tv(&turf);
         let noise_v = tv(&noise);
@@ -781,6 +852,8 @@ impl Gpu {
                 bge(23, R::TextureView(&snow_v)),
                 bge(24, R::TextureView(&leaf_v)),
                 bge(26, R::TextureView(&car_w)),
+                bge(27, R::TextureView(&ground_v)),
+                bge(28, R::Sampler(&ground_samp)),
             ],
         );
         let (g_scene, g_nz) = (mk_scene(&ubuf), mk_scene(&nz_ubuf));
@@ -803,18 +876,37 @@ impl Gpu {
                 bge(9, R::TextureView(&noise_v)),
                 bge(10, R::Sampler(&samp_rep)),
                 bge(20, R::TextureView(&tv(&trample))),
+                bge(27, R::TextureView(&ground_v)),
+                bge(28, R::Sampler(&ground_samp)),
             ],
         );
         let g_cull1 = mk_bg(&bgl_cull1, &[bge(13, grass_buf.as_entire_binding()), bge(14, args.as_entire_binding())]);
         let g_sg = [0, 1].map(|i| mk_bg(&bgl_sg, &[bge(0, ubuf.as_entire_binding()), bge(1, R::TextureView(&turf_v)), bge(11, cascade_bufs[i].as_entire_binding())]));
         let g_grass = [0, 1, 2].map(|l| mk_bg(&bgl_ginst, &[bge(3, R::Buffer(wgpu::BufferBinding { buffer: &grass_buf, offset: GRASS_BASE[l] * 48, size: std::num::NonZeroU64::new(GRASS_CAP[l] * 48) }))]));
-        let (geo, split, leaves, chunks) = build();
+        let (geo, split, leaves, chunks, glass) = build();
         let (geo, static_chunks) = tile_static(geo, split);
         let static_vb = device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("static"), contents: bytemuck::cast_slice(&geo), usage: wgpu::BufferUsages::VERTEX });
         let leaf_vb = device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("leaves"), contents: bytemuck::cast_slice(&leaves), usage: wgpu::BufferUsages::VERTEX });
+        let glass_vb = device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("glass"), contents: bytemuck::cast_slice(&glass), usage: wgpu::BufferUsages::VERTEX });
+        let glass_n = glass.len() as u32;
         let dyn_vb = device.create_buffer(&wgpu::BufferDescriptor { label: None, size: 1 << 20, usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
 
         let props_vb = device.create_buffer(&wgpu::BufferDescriptor { label: Some("props"), size: 1 << 20, usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+        let crop_vb = device.create_buffer(&wgpu::BufferDescriptor { label: Some("crops"), size: 80 * 1024, usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+        // the leaf grids as indexed quads (each grid point shaded once): near grids, then far grids
+        let mut idx: Vec<u16> = Vec::new();
+        for (gx, gy) in CROP_GRIDS {
+            let per = ((gx + 1) * (gy + 1)) as u16;
+            for leaf in 0..crate::props::CROP_LEAVES[0] as u16 {
+                for j in 0..gy as u16 {
+                    for i in 0..gx as u16 {
+                        let at = |i: u16, j: u16| leaf * per + j * (gx as u16 + 1) + i;
+                        idx.extend([at(i, j), at(i + 1, j), at(i + 1, j + 1), at(i, j), at(i + 1, j + 1), at(i, j + 1)]);
+                    }
+                }
+            }
+        }
+        let crop_ib = device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("crop grid"), contents: bytemuck::cast_slice(&idx), usage: wgpu::BufferUsages::INDEX });
         let dog_ub = device.create_buffer(&wgpu::BufferDescriptor { label: Some("dog pose"), size: std::mem::size_of::<crate::props::DogU>() as u64, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
         let quality = 1;
         let t = Self::targets(&device, &config, quality, &layouts, &pbuf, &expo, &sampler, hist_fmt);
@@ -865,6 +957,17 @@ impl Gpu {
             dyn_vb,
             props_vb,
             props_n: 0,
+            props_opaque: 0,
+            glass_vb,
+            glass_n,
+            p_glass,
+            crop_vb,
+            crop_ib,
+            ground,
+            crop_n: [0; 4],
+            p_crop,
+            p_crop_cut,
+            p_sh_crop,
             dog: None,
             bgl_dog,
             dog_ub,
@@ -1221,6 +1324,70 @@ impl Gpu {
         p.draw_indexed(g.lods[lod].clone(), 0, 0..instances);
     }
 
+    /// Fill the ground texture layers (RGBA, `size`², height in alpha) with a box-filtered mip chain.
+    pub fn set_ground(&mut self, layers: &[&[u8]], size: u32) {
+        if size != GROUND_N {
+            return;
+        }
+        for (li, data) in layers.iter().enumerate() {
+            let mut lvl = data.to_vec();
+            let mut n = size;
+            for mip in 0..GROUND_MIPS {
+                self.queue.write_texture(
+                    wgpu::TexelCopyTextureInfo { texture: &self.ground, mip_level: mip, origin: wgpu::Origin3d { x: 0, y: 0, z: li as u32 }, aspect: wgpu::TextureAspect::All },
+                    &lvl,
+                    wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(4 * n), rows_per_image: Some(n) },
+                    wgpu::Extent3d { width: n, height: n, depth_or_array_layers: 1 },
+                );
+                if n == 1 {
+                    break;
+                }
+                let h = n / 2;
+                lvl = (0..(h * h * 4) as usize).map(|i| {
+                    let (c, p) = (i % 4, i / 4);
+                    let (x, y) = ((p % h as usize) * 2, (p / h as usize) * 2);
+                    let at = |dx: usize, dy: usize| lvl[((y + dy) * n as usize + x + dx) * 4 + c] as u32;
+                    ((at(0, 0) + at(1, 0) + at(0, 1) + at(1, 1) + 2) / 4) as u8
+                }).collect();
+                n = h;
+            }
+        }
+    }
+    /// New crop instances (props.rs `crops`), grouped as its return value says.
+    pub fn set_crops(&mut self, inst: &[crate::props::CropI], groups: [u32; 4]) {
+        let bytes: &[u8] = bytemuck::cast_slice(inst);
+        if bytes.len() as u64 > self.crop_vb.size() {
+            self.crop_vb = self.device.create_buffer(&wgpu::BufferDescriptor { label: Some("crops"), size: (bytes.len() as u64 * 2).next_power_of_two(), usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+        }
+        self.queue.write_buffer(&self.crop_vb, 0, bytes);
+        self.crop_n = groups;
+    }
+    /// Crop draws: each group's instances with its leaf grid (near 5×7 quads a leaf, far 3×3) times its leaf count.
+    fn draw_crops(&self, p: &mut wgpu::RenderPass<'_>, shadow: bool) {
+        let total: u32 = self.crop_n.iter().sum();
+        if total == 0 || self.skip & 4096 != 0 {
+            return;
+        }
+        p.set_vertex_buffer(0, self.crop_vb.slice(..));
+        p.set_index_buffer(self.crop_ib.slice(..), wgpu::IndexFormat::Uint16);
+        let idx_per_leaf = |far: bool| { let (gx, gy) = CROP_GRIDS[far as usize]; gx * gy * 6 };
+        let far_at = crate::props::CROP_LEAVES[0] * idx_per_leaf(false); // far grids follow the near ones
+        let range = |far: bool, leaves: u32| { let a = if far { far_at } else { 0 }; a..a + leaves * idx_per_leaf(far) };
+        if shadow {
+            // one coarse draw for every plant: the shader forces the far grid
+            p.set_pipeline(&self.p_sh_crop);
+            return p.draw_indexed(range(true, crate::props::CROP_LEAVES[0]), 0, 0..total);
+        }
+        // groups: [near smooth, near cut, far smooth, far cut]; only cut leaves use the discarding shader
+        let mut first = 0;
+        for (g, &n) in self.crop_n.iter().enumerate() {
+            if n > 0 {
+                p.set_pipeline(if g & 1 == 1 { &self.p_crop_cut } else { &self.p_crop });
+                p.draw_indexed(range(g >= 2, crate::props::CROP_LEAVES[g & 1]), 0, first..first + n);
+            }
+            first += n;
+        }
+    }
     pub fn draw(&mut self, u: &Uniforms, post: &PostU, cascades: [[[f32; 4]; 4]; 2], opaque: &[V], blend: &[V], photo: bool, nozzle: Option<(glam::Mat4, Vec3)>, props: Option<&[V]>) {
         self.frame += 1;
         let parity = (self.frame & 1) as usize;
@@ -1321,10 +1488,13 @@ impl Gpu {
             }
             if self.props_n > 0 && ci == 0 {
                 p.set_vertex_buffer(0, self.props_vb.slice(..));
-                p.draw(0..self.props_n, 0..1);
+                p.draw(0..self.props_opaque.min(self.props_n), 0..1);
             }
             if self.dog_draw.is_some() && ci == 0 {
                 self.draw_dog(&mut p, &self.p_sh_dog, 1, 1);
+            }
+            if ci == 0 {
+                self.draw_crops(&mut p, true);
             }
             if let Some(h) = self.house.as_ref().filter(|_| sk & 1024 == 0 && !visible_ranges(&[Chunk { start: 0, count: 1, c: HOUSE_C, r: HOUSE_R }], cm, Some(if ci == 0 { u.misc[0] } else { u.misc[1] })).is_empty()) {
                 p.set_pipeline(&self.p_sh_house);
@@ -1371,7 +1541,7 @@ impl Gpu {
             }
             if self.props_n > 0 {
                 p.set_vertex_buffer(0, self.props_vb.slice(..));
-                p.draw(0..self.props_n, 0..1);
+                p.draw(0..self.props_opaque.min(self.props_n), 0..1);
             }
             if sk & 1024 == 0 && !visible_ranges(&[Chunk { start: 0, count: 1, c: HOUSE_C, r: HOUSE_R }], glam::Mat4::from_cols_array_2d(&u.vp), None).is_empty() {
                 self.draw_house(&mut p, &self.p_house, true);
@@ -1388,10 +1558,11 @@ impl Gpu {
                 }
             }
             p.set_pipeline(&self.p_surf);
-            for (_, _, _, bg) in self.surfs.iter().enumerate().filter(|(si, _)| *si != SI_CAR && !crate::wash::is_house_surf(*si)).map(|(_, x)| x) {
+            for (_, _, _, bg) in self.surfs.iter().enumerate().filter(|(si, _)| *si != SI_CAR && !crate::wash::is_house_surf(*si) && !(10..=13).contains(si)).map(|(_, x)| x) {
                 p.set_bind_group(1, bg, &[]);
                 p.draw(0..6, 0..1);
             }
+            self.draw_crops(&mut p, false);
             if sk & 4 == 0 {
                 p.set_pipeline(&self.p_leaf);
                 p.set_vertex_buffer(0, self.leaf_vb.slice(..));
@@ -1411,6 +1582,15 @@ impl Gpu {
             if sk & 512 == 0 {
                 p.set_pipeline(&self.p_sky);
                 p.draw(0..3, 0..1);
+            }
+            if self.glass_n > 0 {
+                p.set_pipeline(&self.p_glass);
+                p.set_vertex_buffer(0, self.glass_vb.slice(..));
+                p.draw(0..self.glass_n, 0..1);
+                if self.props_n > self.props_opaque {
+                    p.set_vertex_buffer(0, self.props_vb.slice(..));
+                    p.draw(self.props_opaque..self.props_n, 0..1);
+                }
             }
             if car_vis {
                 self.draw_car(&mut p, &self.p_car_glass, cam, true); // over everything seen through both panes
@@ -1444,7 +1624,7 @@ impl Gpu {
             p.set_vertex_buffer(0, self.static_vb.slice(..));
             p.draw(0..self.static_lot, 0..1);
             p.set_pipeline(&self.p_nz_surf);
-            for (_, _, _, bg) in self.surfs.iter().enumerate().filter(|(si, _)| *si != SI_CAR && !crate::wash::is_house_surf(*si)).map(|(_, x)| x) {
+            for (_, _, _, bg) in self.surfs.iter().enumerate().filter(|(si, _)| *si != SI_CAR && !crate::wash::is_house_surf(*si) && !(10..=13).contains(si)).map(|(_, x)| x) {
                 p.set_bind_group(1, bg, &[]);
                 p.draw(0..6, 0..1);
             }

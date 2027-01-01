@@ -82,6 +82,8 @@ pub const SPECIES: &[Species] = &[
     sp!("Hybrid tea rose", "Rose family", Rose, 5.0, [0.0, 200.0, 600.0, 850.0, 9000.0], -20.0, 1.0, 1.6, 900.0, ("", 0.0), true, false, false, [0.85, 0.1, 0.15], 1.1, (300, 100), 14.0),
     sp!("Climbing rose", "Rose family", Rose, 5.0, [0.0, 200.0, 650.0, 900.0, 9000.0], -20.0, 1.0, 1.8, 1500.0, ("", 0.0), true, false, false, [0.95, 0.75, 0.8], 2.5, (300, 100), 18.0),
     sp!("1960s rose 'Mary Hale'", "Rose family", Rose, 5.0, [0.0, 200.0, 600.0, 850.0, 9000.0], -20.0, 1.0, 1.6, 900.0, ("", 0.0), true, false, false, [0.95, 0.55, 0.45], 1.1, (300, 100), 0.0),
+    // appended, so saved species indices never shift
+    sp!("Cabbage", "Brassica", Veg, 4.0, [50.0, 120.0, 700.0, 9000.0, 9000.0], -8.0, 1.1, 1.7, 1200.0, ("cabbages", 2.0), false, false, false, [0.45, 0.6, 0.35], 0.35, (80, 200), 1.5),
 ];
 pub const HERITAGE_TOMATO: usize = 1;
 pub const HERITAGE_ROSE: usize = 41;
@@ -266,9 +268,41 @@ impl Garden {
             let at = if k < 4 { Vec2::new(19.25, 12.8 + k as f32 * 1.4) } else { Vec2::new(20.95, 20.3 + (k - 4) as f32 * 1.3) };
             g.plant(species_by_name(sp).unwrap(), 6, at, 600.0, 2025);
         }
+        // the kitchen garden the last owner left growing: two rows a bed, established but not yet ready
+        let row = |g: &mut Garden, sp: &str, bed: usize, xs: &[f32], z0: f32, z1: f32, step: f32, gdd: f32, grown: f32| {
+            let sp = species_by_name(sp).unwrap();
+            let mut z = z0;
+            while z <= z1 + 1e-3 {
+                for (k, &x) in xs.iter().enumerate() {
+                    g.plant(sp, bed, Vec2::new(x, z + (k as f32 * 0.5 - 0.25) * step * 0.3), gdd, 2025);
+                    g.plants.last_mut().unwrap().bio = SPECIES[sp].max_bio * grown;
+                }
+                z += step;
+            }
+        };
+        row(&mut g, "Cabbage", 0, &[79.35, 80.05], 4.55, 13.45, 0.6, 520.0, 0.5);
+        row(&mut g, "Lettuce", 1, &[82.35, 83.05], 4.45, 8.65, 0.35, 330.0, 0.55);
+        row(&mut g, "Beetroot", 1, &[82.35, 83.05], 9.3, 13.6, 0.3, 450.0, 0.5);
+        row(&mut g, "Strawberry", 2, &[85.35, 86.05], 4.5, 8.5, 0.5, 500.0, 0.6);
+        row(&mut g, "Onion", 2, &[85.45, 85.95], 9.2, 13.6, 0.22, 600.0, 0.55);
+        // full borders in flower: front of the bay and either side of the porch path
+        let flowers = |g: &mut Garden, bed: usize, xs: &[f32], z0: f32, z1: f32, mix: &[&str]| {
+            let mut z = z0;
+            let mut k = 0;
+            while z <= z1 + 1e-3 {
+                for &x in xs {
+                    let sp = species_by_name(mix[k % mix.len()]).unwrap();
+                    g.plant(sp, bed, Vec2::new(x, z), SPECIES[sp].gdd[3] + 60.0, 2025);
+                    g.plants.last_mut().unwrap().bio = SPECIES[sp].max_bio * 0.75;
+                    k += 1;
+                }
+                z += 0.55;
+            }
+        };
+        flowers(&mut g, 6, &[18.85, 19.7], 12.5, 17.3, &["Tulip", "Marigold", "Lavender", "Zinnia", "Echinacea", "Cosmos"]);
+        flowers(&mut g, 7, &[20.5, 21.4], 20.0, 24.1, &["Petunia", "Daffodil", "Zinnia", "Lavender", "Marigold", "Tulip"]);
         g.plant(species_by_name("Mint").unwrap(), 3, Vec2::new(88.7, 5.0), 400.0, 2025);
-        g.plant(species_by_name("Strawberry").unwrap(), 2, Vec2::new(85.7, 6.0), 500.0, 2025);
-        g.plant(species_by_name("Strawberry").unwrap(), 2, Vec2::new(85.7, 7.0), 500.0, 2025);
+        row(&mut g, "Carrot", 3, &[88.45, 88.95], 6.2, 13.6, 0.22, 500.0, 0.55);
         g.hedges.push(Hedge { x0: 0.0, x1: 135.0, z: 59.5, base_h: 1.8, grow: vec![0.25; 270], top: vec![1.8; 270], bare: vec![0.0; 270] });
         let tree = |name: &str, x: f32, z: f32, sp: u8| Tree { name: name.into(), x, z, sp, limbs: vec![0.6; 6], pruned_year: -1, ..Default::default() };
         g.trees.push(tree("Oak", 63.0, 46.0, 255));
@@ -581,6 +615,6 @@ mod tests {
         let (name, kg, q) = harvested.expect("ripe tomatoes by autumn");
         assert_eq!(name, "tomatoes");
         assert!(kg > 0.3 && q > 0.2, "{kg} kg at quality {q}");
-        assert_eq!(SPECIES.len(), 42);
+        assert_eq!(SPECIES.len(), 43);
     }
 }

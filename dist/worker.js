@@ -70,9 +70,21 @@ function loadModel(name) {
     models.set(name, Promise.all([fetch(new URL(`./assets/${name}.bin`, import.meta.url)).then((r) => r.arrayBuffer()), rgba(`./assets/${name}_albedo.jpg`), rgba(`./assets/${name}_normal.jpg`)]).then(([bin, a, n]) => ({ bin: new Uint8Array(bin), albedo: a.px, normal: n.px, size: a.size })).catch((e) => (console.error(name + " assets:", e), null)));
   return models.get(name);
 }
+var ground = null;
+function loadGround() {
+  ground ??= Promise.all(["lawn", "gravel", "h"].map((n) => rgba(`./assets/ground_${n}.jpg`))).then(([lawn, gravel, h]) => {
+    for (let i = 0;i < h.px.length; i += 4) {
+      lawn.px[i + 3] = h.px[i];
+      gravel.px[i + 3] = h.px[i + 1];
+    }
+    return { lawn: lawn.px, gravel: gravel.px, size: lawn.size };
+  }).catch((e) => (console.error("ground textures:", e), null));
+  return ground;
+}
 async function boot(mt) {
   for (const m of ["dog", "house", "car"])
     loadModel(m);
+  loadGround();
   const base = mt ? "./pkg-mt/" : "./pkg/";
   progress(0.02, "Downloading the engine");
   const r = await fetch(new URL(base + "homestead_bg.wasm", import.meta.url));
@@ -114,6 +126,10 @@ async function start(save, opts, elapsed, s) {
   const car = await loadModel("car");
   if (car)
     game.set_car_assets(car.bin, car.albedo, car.normal, car.size);
+  progress(0.895, "Laying the lawn");
+  const g = await loadGround();
+  if (g)
+    game.set_ground_textures(g.lawn, g.gravel, g.size);
   progress(0.9, "Fetching the dog");
   const dog = await loadModel("dog");
   if (dog)

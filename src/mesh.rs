@@ -40,6 +40,7 @@ pub const M_TRIM: f32 = 10.0;
 pub const M_METAL: f32 = 11.0;
 pub const M_BRICK: f32 = 12.0;
 pub const M_LAMP: f32 = 13.0;
+pub const M_SOIL: f32 = 18.0;
 
 pub(crate) fn col(c: [f32; 3], m: f32) -> [f32; 4] {
     [c[0], c[1], c[2], m + 1.0]
@@ -284,7 +285,7 @@ fn tree(geo: &mut Vec<V>, fol: &mut Vec<FV>, trunk: &Bx, crown: &Bx, seed: u64, 
     let crown_r = (crown.max - crown.min) * 0.5;
     let trunk_r = (trunk.max.x - trunk.min.x) * 0.5;
     let big = crown_r.x > 3.0;
-    let mut g = Gen { geo, fol, seed, n: 0, crown_c, crown_r, leaf: if big { 0.55 } else { 0.4 }, kind, cards_per_tip: if big { 26 } else { 18 } };
+    let mut g = Gen { geo, fol, seed, n: 0, crown_c, crown_r, leaf: if big { 0.62 } else { 0.42 }, kind, cards_per_tip: if big { 22 } else { 18 } };
     let top = Vec3::new(base.x, crown.min.y + crown_r.y * 0.35, base.z);
     // sinuous trunk with root flare, tapering upward
     let lean = Vec3::new(g.r() - 0.5, 0.0, g.r() - 0.5) * 0.5;
@@ -305,13 +306,24 @@ fn tree(geo: &mut Vec<V>, fol: &mut Vec<FV>, trunk: &Bx, crown: &Bx, seed: u64, 
         g.branch(start, d, crown_r.x * 0.75, trunk_r * 0.55, if big { 4 } else { 3 });
     }
     g.branch(top, Vec3::Y, crown_r.y * 0.8, trunk_r * 0.5, 3);
-    // fill the shell so the crown reads as a full mass from a distance
-    for _ in 0..(if big { 60 } else { 25 }) {
-        let d = g.unit();
-        let c = crown_c + d * crown_r * (0.55 + 0.4 * g.r());
-        for _ in 0..8 {
-            let off = g.unit() * g.leaf * 0.9;
-            g.card(c + off, g.leaf);
+    // billowing lobes around the crown surface, so it reads as a full mass with a lumpy outline (the oak's
+    // crown in Models/Trees is a dense ovoid of twig clusters; ours is the broad crown of an open-grown oak)
+    let lobes = if big { 16 } else { 7 };
+    for _ in 0..lobes {
+        let mut d = g.unit();
+        d.y = d.y.abs() * 0.85 + 0.1; // more lobes toward the top than under the crown
+        let lobe = crown_c + d.normalize() * crown_r * 0.72;
+        let lr = crown_r.x * if big { 0.26 + 0.1 * g.r() } else { 0.32 + 0.1 * g.r() };
+        for _ in 0..(if big { 13 } else { 8 }) {
+            let c = lobe + g.unit() * lr * (0.25 + 0.75 * g.r());
+            if g.inside(c) > 1.08 {
+                continue;
+            }
+            for _ in 0..7 {
+                let off = g.unit() * g.leaf * 0.75;
+                let size = g.leaf * (0.85 + 0.3 * g.r());
+                g.card(c + off, size);
+            }
         }
     }
 }
@@ -327,9 +339,11 @@ pub struct Chunk {
 
 /// Static scene geometry (opaque; vertices before `split` are on the lot and cast shadows),
 /// foliage cards and the foliage culling chunks.
-pub fn build() -> (Vec<V>, usize, Vec<FV>, Vec<Chunk>) {
+/// Static scene: opaque geometry (lot first, then `split`, then horizon scenery), foliage cards, their culling
+/// chunks, and the greenhouse glazing (drawn see-through by the glass pass).
+pub fn build() -> (Vec<V>, usize, Vec<FV>, Vec<Chunk>, Vec<V>) {
     let mut chunks: Vec<Chunk> = Vec::new();
-    let (mut geo, mut fol) = (Vec::new(), Vec::new());
+    let (mut geo, mut fol, mut glass) = (Vec::new(), Vec::new(), Vec::new());
     for b in BOXES.iter() {
         let c = col(b.col, b.mat as f32);
         match b.mat {
@@ -362,10 +376,19 @@ pub fn build() -> (Vec<V>, usize, Vec<FV>, Vec<Chunk>) {
                         (Vec3::new(x, b.max.y - r() * 0.15, b.min.z + r() * (b.max.z - b.min.z)), Vec3::Y)
                     };
                     let rnd = Vec3::new(r() - 0.5, r() - 0.5, r() - 0.5);
-                    let bvec = (Vec3::Y * 0.7 + nrm * 0.4 + rnd).normalize();
-                    let avec = bvec.cross(rnd + nrm).normalize_or(Vec3::X);
+                    // a clipped hedge: cards lie nearly flat on the top and nearly flush with each face, tilted a
+                    // little, so nothing sticks up out of the line (upright top cards made a sawtooth)
+                    let top = nrm.y > 0.5;
+                    let (p, avec, bvec) = if top {
+                        let a = Vec3::new(rnd.x, rnd.y * 0.3, rnd.z).normalize_or(Vec3::X);
+                        (p - Vec3::Y * (0.03 + 0.06 * r()), a, Vec3::Y.cross(a).normalize() + Vec3::Y * rnd.y * 0.4)
+                    } else {
+                        let along = Vec3::X * (1.0 + rnd.x) + Vec3::Y * rnd.y;
+                        (p + nrm * (0.02 + 0.08 * r()), along.normalize(), (Vec3::Y + nrm * 0.35 + Vec3::X * rnd.z * 0.6).normalize())
+                    };
+                    let p = Vec3::new(p.x, p.y.min(b.max.y - 0.04), p.z);
                     let cn = avec.cross(bvec).normalize();
-                    let s = 0.27 + 0.12 * r();
+                    let s = 0.24 + 0.1 * r();
                     let seed = r();
                     let sn = (nrm + rnd * 0.6).normalize();
                     let corners = [(p - avec * s * 0.5 - bvec * s * 0.5, [0.0, 1.0]), (p + avec * s * 0.5 - bvec * s * 0.5, [1.0, 1.0]), (p + avec * s * 0.5 + bvec * s * 0.5, [1.0, 0.0]), (p - avec * s * 0.5 + bvec * s * 0.5, [0.0, 0.0])];
@@ -377,7 +400,8 @@ pub fn build() -> (Vec<V>, usize, Vec<FV>, Vec<Chunk>) {
                 chunks.push(Chunk { start, count: fol.len() as u32 - start, c: Vec3::new(sx0 + slen * 0.5, 0.9, (b.min.z + b.max.z) * 0.5), r: slen * 0.5 + 1.2 });
                 }
             }
-            3 if b.min.y > 0.5 && b.max.y < 2.0 => {} // the car's glasshouse proxy
+            3 => {} // greenhouse walls and staging, the car's glasshouse: drawn by their own builders
+            2 if b.max.y < 0.35 => raised_bed(&mut geo, b.min, b.max),
             5 => {} // car proxies: the model is drawn by render.rs (tools/carbake)
             _ => push_aabb(&mut geo, b.min, b.max, c),
         }
@@ -392,11 +416,13 @@ pub fn build() -> (Vec<V>, usize, Vec<FV>, Vec<Chunk>) {
             chunks.push(Chunk { start, count: fol.len() as u32 - start, c: (mn + mx) * 0.5, r: (mx - mn).length() * 0.5 + 1.0 });
         }
     }
-    greenhouse(&mut geo);
-    props(&mut geo, &mut fol, &mut chunks);
+    greenhouse(&mut geo, &mut glass);
+    shed(&mut geo);
+    compost_bays(&mut geo);
+    props(&mut geo);
     let split = geo.len();
     surroundings(&mut geo);
-    (geo, split, fol, chunks)
+    (geo, split, fol, chunks, glass)
 }
 
 pub(crate) fn disc_facing(g: &mut Vec<V>, c: Vec3, n: Vec3, r: f32, aspect: f32, cc: [f32; 4]) {
@@ -411,34 +437,287 @@ pub(crate) fn disc_facing(g: &mut Vec<V>, c: Vec3, n: Vec3, r: f32, aspect: f32,
 }
 
 
-fn greenhouse(g: &mut Vec<V>) {
-    let (x0, x1, z0, z1, h) = (62.0f32, 76.0, 3.0, 13.0, 3.0);
-    let frame = col([0.75, 0.76, 0.78], M_METAL);
-    push_gable_end(g, Vec3::new(x0, h, z0), Vec3::new(x1, h + 1.6, z1), col([0.68, 0.8, 0.84], M_GLASS), col([0.68, 0.8, 0.84], M_GLASS));
-    let bar = 0.035;
+/// Oriented box between two points, `r` half-thick: frame members, rails, handles.
+fn beam(g: &mut Vec<V>, a: Vec3, b: Vec3, r: f32, c: [f32; 4]) {
+    let ax = (b - a) * 0.5;
+    let d = ax.normalize();
+    let t = if d.y.abs() < 0.9 { Vec3::Y } else { Vec3::X };
+    let s1 = d.cross(t).normalize() * r;
+    push_box(g, (a + b) * 0.5, [ax, s1, d.cross(s1).normalize() * r], c);
+}
+/// Two triangles a-b-c-d with a shared normal.
+fn quad(g: &mut Vec<V>, a: Vec3, b: Vec3, c: Vec3, d: Vec3, col: [f32; 4]) {
+    let n = (b - a).cross(d - a).normalize_or(Vec3::Y).to_array();
+    for q in [a, b, c, a, c, d] {
+        g.push(V { p: q.to_array(), n, c: col });
+    }
+}
+/// Greenhouse geometry shared with props.rs (vents): footprint, dwarf wall, eave and ridge heights, vent bays.
+pub const GH: (f32, f32, f32, f32) = (62.0, 76.0, 3.0, 13.0);
+pub const GH_WALL: f32 = 0.45;
+pub const GH_EAVE: f32 = 2.2;
+pub const GH_RIDGE: f32 = 3.6;
+pub const GH_VENTS: [f32; 3] = [64.0, 68.0, 72.0]; // west edge of each 1 m roof-vent bay, both slopes
+/// Walk-in greenhouse, 14 × 10 m: brick dwarf wall, aluminium frame and glazing bars, glass (into `glass`, drawn
+/// see-through), a door gap at the west end with the sliding door pushed open, a slabbed path, and slatted
+/// staging along both long sides holding seed trays and pots (the benches' own plants come from the garden).
+fn greenhouse(g: &mut Vec<V>, glass: &mut Vec<V>) {
+    let (x0, x1, z0, z1) = GH;
+    let (wall, eave, ridge) = (GH_WALL, GH_EAVE, GH_RIDGE);
+    let zc = (z0 + z1) * 0.5;
+    let (d0, d1) = (7.4f32, 8.6f32); // the door gap, west end
+    let alu = col([0.8, 0.81, 0.82], M_METAL);
+    let pane = col([0.72, 0.8, 0.8], M_GLASS);
+    let brick = col([0.56, 0.3, 0.22], M_BRICK);
+    let v = Vec3::new;
+    let roof_y = |z: f32| eave + (ridge - eave) * (1.0 - ((z - zc).abs() / (zc - z0)).min(1.0));
+    // dwarf wall, capped
+    for (a, b) in [(v(x0 - 0.1, 0.0, z0 - 0.1), v(x1 + 0.1, wall, z0 + 0.1)), (v(x0 - 0.1, 0.0, z1 - 0.1), v(x1 + 0.1, wall, z1 + 0.1)), (v(x1 - 0.1, 0.0, z0), v(x1 + 0.1, wall, z1)), (v(x0 - 0.1, 0.0, z0), v(x0 + 0.1, wall, d0)), (v(x0 - 0.1, 0.0, d1), v(x0 + 0.1, wall, z1))] {
+        push_aabb(g, a, b, brick);
+        push_aabb(g, v(a.x - 0.02, wall, a.z - 0.02), v(b.x + 0.02, wall + 0.04, b.z + 0.02), alu);
+    }
+    // glazing: side walls, ends (the west around the door), gables, roof slopes (vent bays leave their top open)
+    quad(glass, v(x0, wall, z0), v(x1, wall, z0), v(x1, eave, z0), v(x0, eave, z0), pane);
+    quad(glass, v(x1, wall, z1), v(x0, wall, z1), v(x0, eave, z1), v(x1, eave, z1), pane);
+    quad(glass, v(x1, wall, z0), v(x1, wall, z1), v(x1, eave, z1), v(x1, eave, z0), pane);
+    quad(glass, v(x0, wall, z1), v(x0, wall, d1), v(x0, eave, d1), v(x0, eave, z1), pane);
+    quad(glass, v(x0, wall, d0), v(x0, wall, z0), v(x0, eave, z0), v(x0, eave, d0), pane);
+    quad(glass, v(x0, 2.05, d1), v(x0, 2.05, d0), v(x0, eave, d0), v(x0, eave, d1), pane);
+    for x in [x0, x1] {
+        tri(glass, v(x, eave, z0), v(x, eave, z1), v(x, ridge, zc), v(if x == x0 { x + 1.0 } else { x - 1.0 }, eave, zc), pane);
+    }
+    let slope = |x: f32, t: f32, south: bool| { let z = if south { z0 + (zc - z0) * t } else { z1 - (z1 - zc) * t }; v(x, eave + (ridge - eave) * t, z) };
     let mut x = x0;
-    while x <= x1 + 0.01 {
-        for z in [z0, z1] {
-            push_aabb(g, Vec3::new(x - bar, 0.0, z - bar), Vec3::new(x + bar, h, z + bar), frame);
+    while x < x1 - 0.01 {
+        let vent = GH_VENTS.iter().any(|&vx| (vx - x).abs() < 0.01);
+        let top = if vent { 0.86 } else { 1.0 };
+        for south in [true, false] {
+            let (a, b, c, d) = (slope(x, 0.0, south), slope(x + 1.0, 0.0, south), slope(x + 1.0, top, south), slope(x, top, south));
+            if south { quad(glass, a, b, c, d, pane) } else { quad(glass, b, a, d, c, pane) }
         }
         x += 1.0;
     }
-    let mut z = z0;
-    while z <= z1 + 0.01 {
-        for x in [x0, x1] {
-            push_aabb(g, Vec3::new(x - bar, 0.0, z - bar), Vec3::new(x + bar, h, z + bar), frame);
+    // the sliding door, pushed open along the inside of the end wall
+    quad(glass, v(x0 + 0.06, 0.05, d0 - 1.05), v(x0 + 0.06, 0.05, d0 - 0.05), v(x0 + 0.06, 2.0, d0 - 0.05), v(x0 + 0.06, 2.0, d0 - 1.05), pane);
+    for (a, b) in [(v(x0 + 0.06, 0.05, d0 - 1.05), v(x0 + 0.06, 2.0, d0 - 1.05)), (v(x0 + 0.06, 0.05, d0 - 0.05), v(x0 + 0.06, 2.0, d0 - 0.05)), (v(x0 + 0.06, 0.05, d0 - 1.05), v(x0 + 0.06, 0.05, d0 - 0.05)), (v(x0 + 0.06, 2.0, d0 - 1.05), v(x0 + 0.06, 2.0, d0 - 0.05))] {
+        beam(g, a, b, 0.022, alu);
+    }
+    // frame: posts and rafters every metre, eave, sill, mid and ridge rails, gable posts, the door frame
+    let mut x = x0;
+    while x <= x1 + 0.01 {
+        for (z, zr) in [(z0, z0), (z1, z1)] {
+            beam(g, v(x, wall, z), v(x, eave, z), 0.028, alu);
+            beam(g, v(x, eave, zr), v(x, ridge, zc), 0.028, alu);
         }
-        z += 1.0;
+        x += 1.0;
     }
-    for y in [0.6f32, h] {
-        push_aabb(g, Vec3::new(x0 - bar, y - bar, z0 - bar), Vec3::new(x1 + bar, y + bar, z0 + bar), frame);
-        push_aabb(g, Vec3::new(x0 - bar, y - bar, z1 - bar), Vec3::new(x1 + bar, y + bar, z1 + bar), frame);
-        push_aabb(g, Vec3::new(x0 - bar, y - bar, z0 - bar), Vec3::new(x0 + bar, y + bar, z1 + bar), frame);
-        push_aabb(g, Vec3::new(x1 - bar, y - bar, z0 - bar), Vec3::new(x1 + bar, y + bar, z1 + bar), frame);
+    for z in [z0, z1] {
+        for y in [wall + 0.03, 1.3, eave] {
+            beam(g, v(x0, y, z), v(x1, y, z), 0.025, alu);
+        }
     }
-    push_aabb(g, Vec3::new(x0, h + 1.6 - bar, (z0 + z1) * 0.5 - bar), Vec3::new(x1, h + 1.6 + bar, (z0 + z1) * 0.5 + bar), frame);
+    beam(g, v(x0, ridge, zc), v(x1, ridge, zc), 0.045, alu);
+    for xe in [x0, x1] {
+        let mut z = z0 + 1.0;
+        while z < z1 - 0.01 {
+            let door = xe == x0 && z > d0 - 0.01 && z < d1 + 0.01;
+            if !door {
+                beam(g, v(xe, wall, z), v(xe, roof_y(z), z), 0.028, alu);
+            }
+            z += 1.0;
+        }
+        for y in [wall + 0.03, 1.3, eave] {
+            if xe == x0 && y < 2.0 {
+                beam(g, v(xe, y, z0), v(xe, y, d0), 0.025, alu);
+                beam(g, v(xe, y, d1), v(xe, y, z1), 0.025, alu);
+            } else {
+                beam(g, v(xe, y, z0), v(xe, y, z1), 0.025, alu);
+            }
+        }
+        beam(g, v(xe, eave, z0), v(xe, ridge, zc), 0.028, alu);
+        beam(g, v(xe, eave, z1), v(xe, ridge, zc), 0.028, alu);
+    }
+    for z in [d0, d1] {
+        beam(g, v(x0, 0.0, z), v(x0, 2.05, z), 0.035, alu);
+    }
+    beam(g, v(x0, 2.05, d0), v(x0, 2.05, d1), 0.035, alu);
+    // floor: a slabbed path down the middle, gravel under the staging
+    let slab = col([0.6, 0.59, 0.56], M_RENDER);
+    let mut x = x0 + 0.05;
+    while x < x1 - 0.1 {
+        push_aabb(g, v(x, 0.0, zc - 1.2), v((x + 0.6).min(x1 - 0.05), 0.03, zc - 0.01), slab);
+        push_aabb(g, v(x, 0.0, zc + 0.01), v((x + 0.6).min(x1 - 0.05), 0.03, zc + 1.2), slab);
+        x += 0.61;
+    }
+    push_aabb(g, v(x0 + 0.1, 0.0, z0 + 0.1), v(x1 - 0.1, 0.015, z1 - 0.1), col([0.52, 0.48, 0.42], M_RENDER));
+    // staging: aluminium legs and frame, a slatted timber top at 0.8 m (= the bench beds' soil level)
+    let slat = col([0.55, 0.42, 0.28], M_WOOD);
+    let tray = col([0.05, 0.05, 0.05], M_RUBBER);
+    let pot = col([0.66, 0.36, 0.22], M_TRIM);
+    let soil = col([0.18, 0.13, 0.09], M_SOIL);
+    let mut n = 0i64;
+    let mut r = || {
+        n += 1;
+        rand01(777, n, 3)
+    };
+    for (za, zb) in [(10.8f32, 12.4f32), (3.6, 5.2)] {
+        let mut x = 62.5f32;
+        while x <= 75.51 {
+            for z in [za + 0.05, zb - 0.05] {
+                beam(g, v(x, 0.0, z), v(x, 0.76, z), 0.022, alu);
+            }
+            x += 1.625;
+        }
+        for z in [za + 0.05, zb - 0.05] {
+            beam(g, v(62.5, 0.74, z), v(75.5, 0.74, z), 0.025, alu);
+            beam(g, v(62.5, 0.25, z), v(75.5, 0.25, z), 0.018, alu);
+        }
+        let mut z = za;
+        while z < zb - 0.05 {
+            push_aabb(g, v(62.5, 0.765, z), v(75.5, 0.795, z + 0.17), slat);
+            z += 0.2;
+        }
+        // seed trays and pots along the bench
+        let mut x = 62.8f32;
+        while x < 75.2 {
+            if r() < 0.55 {
+                let (tz, w) = (za + 0.15 + r() * (zb - za - 0.6), 0.36);
+                push_aabb(g, v(x, 0.8, tz), v(x + w, 0.86, tz + 0.23), tray);
+                quad(g, v(x + 0.015, 0.852, tz + 0.015), v(x + w - 0.015, 0.852, tz + 0.015), v(x + w - 0.015, 0.852, tz + 0.215), v(x + 0.015, 0.852, tz + 0.215), soil);
+            } else {
+                for k in 0..3 {
+                    let c = v(x + 0.12 + 0.13 * k as f32, 0.8, za + 0.2 + r() * (zb - za - 0.4));
+                    let pr = 0.055 + r() * 0.03;
+                    push_cyl(g, c, c + Vec3::Y * pr * 1.6, pr * 0.75, pr, 10, pot);
+                    push_disc(g, c + Vec3::Y * pr * 1.45, pr * 0.92, 1.0, soil);
+                }
+            }
+            x += 0.5;
+        }
+    }
+    // potting bench at the east end, under the gable: a deep shelf, a watering can, compost sack
+    push_aabb(g, v(74.6, 0.88, 6.6), v(75.8, 0.92, 9.4), slat);
+    for (px, pz) in [(74.65, 6.65), (75.75, 6.65), (74.65, 9.35), (75.75, 9.35)] {
+        beam(g, v(px, 0.0, pz), v(px, 0.88, pz), 0.025, alu);
+    }
+    let can = col([0.2, 0.42, 0.3], M_PAINT);
+    push_cyl(g, v(75.2, 0.92, 7.2), v(75.2, 1.16, 7.2), 0.11, 0.1, 14, can);
+    beam(g, v(75.2, 1.08, 7.1), v(74.95, 1.2, 6.8), 0.012, can);
+    push_aabb(g, v(74.8, 0.92, 8.4), v(75.5, 1.22, 9.1), col([0.3, 0.42, 0.28], M_RUBBER));
 }
 
+/// Tool shed, 6 × 6 m, where the mowers and tools live: shiplap walls (the wood shader's grain lines fall on the
+/// board joins), a shingled gable roof with fascia boards, a ledged door and a four-pane window on the south
+/// (gable) face, corner trims, a water butt, a rake and spade by the door.
+fn shed(g: &mut Vec<V>) {
+    let v = Vec3::new;
+    let (x0, x1, z0, z1, eave, ridge) = (95.0f32, 101.0, 3.0, 9.0, 2.6, 3.5);
+    let clad = col([0.4, 0.3, 0.2], M_WOOD);
+    let trim = col([0.86, 0.85, 0.8], M_TRIM);
+    push_aabb(g, v(x0, 0.0, z0), v(x1, eave, z1), clad);
+    push_gable_end(g, v(x0 - 0.3, eave, z0 - 0.3), v(x1 + 0.3, ridge, z1 + 0.3), col([0.2, 0.2, 0.21], M_ROOF), clad);
+    for (a, b) in [(v(x0, 0.0, z0), v(x0, eave, z0)), (v(x1, 0.0, z0), v(x1, eave, z0)), (v(x0, 0.0, z1), v(x0, eave, z1)), (v(x1, 0.0, z1), v(x1, eave, z1))] {
+        beam(g, a, b, 0.05, trim);
+    }
+    // bargeboards on the gable ends (the ridge runs east–west) and fascia boards along the eaves
+    let zc = (z0 + z1) * 0.5;
+    for x in [x0 - 0.31, x1 + 0.31] {
+        beam(g, v(x, eave - 0.04, z0 - 0.3), v(x, ridge - 0.04, zc), 0.04, trim);
+        beam(g, v(x, eave - 0.04, z1 + 0.3), v(x, ridge - 0.04, zc), 0.04, trim);
+    }
+    for z in [z0 - 0.31, z1 + 0.31] {
+        beam(g, v(x0 - 0.3, eave - 0.06, z), v(x1 + 0.3, eave - 0.06, z), 0.04, trim);
+    }
+    // ledged and braced door, painted sage green, in a white frame
+    let door = col([0.3, 0.38, 0.32], M_WOOD);
+    push_aabb(g, v(97.45, 0.0, z0 - 0.05), v(98.55, 2.0, z0), door);
+    for y in [0.2f32, 1.0, 1.8] {
+        push_aabb(g, v(97.5, y - 0.06, z0 - 0.08), v(98.5, y + 0.06, z0 - 0.05), door);
+    }
+    beam(g, v(97.55, 0.26, z0 - 0.065), v(98.45, 0.94, z0 - 0.065), 0.04, door);
+    beam(g, v(97.55, 1.06, z0 - 0.065), v(98.45, 1.74, z0 - 0.065), 0.04, door);
+    for (a, b) in [(v(97.4, 0.0, z0 - 0.04), v(97.4, 2.06, z0 - 0.04)), (v(98.6, 0.0, z0 - 0.04), v(98.6, 2.06, z0 - 0.04)), (v(97.4, 2.06, z0 - 0.04), v(98.6, 2.06, z0 - 0.04))] {
+        beam(g, a, b, 0.05, trim);
+    }
+    push_aabb(g, v(98.35, 0.98, z0 - 0.1), v(98.45, 1.02, z0 - 0.08), col([0.2, 0.2, 0.2], M_METAL));
+    // four-pane window
+    let (wx0, wx1, wy0, wy1) = (99.3f32, 100.5, 1.1, 1.9);
+    quad(g, v(wx0, wy0, z0 - 0.02), v(wx1, wy0, z0 - 0.02), v(wx1, wy1, z0 - 0.02), v(wx0, wy1, z0 - 0.02), col([0.5, 0.55, 0.56], M_GLASS));
+    for (a, b) in [(v(wx0, wy0, z0 - 0.04), v(wx1, wy0, z0 - 0.04)), (v(wx0, wy1, z0 - 0.04), v(wx1, wy1, z0 - 0.04)), (v(wx0, wy0, z0 - 0.04), v(wx0, wy1, z0 - 0.04)), (v(wx1, wy0, z0 - 0.04), v(wx1, wy1, z0 - 0.04))] {
+        beam(g, a, b, 0.04, trim);
+    }
+    beam(g, v((wx0 + wx1) * 0.5, wy0, z0 - 0.035), v((wx0 + wx1) * 0.5, wy1, z0 - 0.035), 0.018, trim);
+    beam(g, v(wx0, (wy0 + wy1) * 0.5, z0 - 0.035), v(wx1, (wy0 + wy1) * 0.5, z0 - 0.035), 0.018, trim);
+    push_aabb(g, v(wx0 - 0.08, wy0 - 0.06, z0 - 0.1), v(wx1 + 0.08, wy0 - 0.02, z0), trim); // sill
+    // water butt off the downpipe corner, and tools leaning by the door
+    let butt = col([0.13, 0.25, 0.16], M_PAINT);
+    push_cyl(g, v(101.45, 0.0, 3.55), v(101.45, 0.95, 3.55), 0.3, 0.34, 18, butt);
+    push_disc(g, v(101.45, 0.95, 3.55), 0.34, 1.0, butt);
+    beam(g, v(101.05, 2.5, 3.05), v(101.35, 0.98, 3.4), 0.03, col([0.2, 0.2, 0.2], M_PAINT));
+    let handle = col([0.55, 0.42, 0.28], M_WOOD);
+    let steel = col([0.45, 0.46, 0.47], M_METAL);
+    beam(g, v(96.9, 0.05, z0 - 0.35), v(96.75, 1.55, z0 - 0.04), 0.016, handle); // rake
+    push_aabb(g, v(96.6, 0.02, z0 - 0.42), v(97.2, 0.08, z0 - 0.3), steel);
+    beam(g, v(99.0, 0.25, z0 - 0.3), v(98.92, 1.15, z0 - 0.05), 0.018, handle); // spade
+    push_aabb(g, v(98.9, 0.0, z0 - 0.36), v(99.12, 0.28, z0 - 0.3), steel);
+}
+
+/// Compost bays: three open-fronted slatted timber bins facing the garden (fresh, rotting, finished);
+/// their heaps are props.rs `compost_heaps`, sized from the simulation.
+fn compost_bays(g: &mut Vec<V>) {
+    let v = Vec3::new;
+    let (x0, x1, z0, z1, h) = (95.0f32, 99.0, 11.0, 14.0, 1.0);
+    let wood = col([0.45, 0.34, 0.22], M_WOOD);
+    let post = col([0.38, 0.28, 0.18], M_WOOD);
+    let bay = (x1 - x0) / 3.0;
+    for k in 0..4 {
+        let x = x0 + bay * k as f32;
+        for z in [z0, z1] {
+            push_aabb(g, v(x - 0.045, 0.0, z - 0.045), v(x + 0.045, h + 0.05, z + 0.045), post);
+        }
+        let mut y = 0.02;
+        while y < h {
+            push_aabb(g, v(x - 0.012, y, z0), v(x + 0.012, y + 0.13, z1), wood); // sides and dividers
+            y += 0.16;
+        }
+    }
+    let mut y = 0.02;
+    while y < h {
+        push_aabb(g, v(x0, y, z1 - 0.012), v(x1, y + 0.13, z1 + 0.012), wood); // back
+        y += 0.16;
+    }
+    for k in 0..3 {
+        // a couple of removable front boards each
+        let (a, b) = (x0 + bay * k as f32 + 0.05, x0 + bay * (k + 1) as f32 - 0.05);
+        for y in [0.02f32, 0.18] {
+            push_aabb(g, v(a, y, z0 - 0.012), v(b, y + 0.13, z0 + 0.012), wood);
+        }
+    }
+}
+
+/// A raised bed: two stacked 150 mm timber boards a side on 70 mm corner posts, filled with tilled soil 40 mm
+/// below the rim (the board grain lines of the wood shader fall on the board joins).
+fn raised_bed(g: &mut Vec<V>, mn: Vec3, mx: Vec3) {
+    let wood = col([0.46, 0.33, 0.21], M_WOOD);
+    let t = 0.045; // board thickness
+    for y in [0.0f32, 0.15] {
+        let (y0, y1) = (y + 0.003, y + 0.147);
+        push_aabb(g, Vec3::new(mn.x, y0, mn.z), Vec3::new(mx.x, y1, mn.z + t), wood);
+        push_aabb(g, Vec3::new(mn.x, y0, mx.z - t), Vec3::new(mx.x, y1, mx.z), wood);
+        push_aabb(g, Vec3::new(mn.x, y0, mn.z + t), Vec3::new(mn.x + t, y1, mx.z - t), wood);
+        push_aabb(g, Vec3::new(mx.x - t, y0, mn.z + t), Vec3::new(mx.x, y1, mx.z - t), wood);
+    }
+    let post = col([0.4, 0.29, 0.19], M_WOOD);
+    for (x, z) in [(mn.x, mn.z), (mx.x - 0.07, mn.z), (mn.x, mx.z - 0.07), (mx.x - 0.07, mx.z - 0.07)] {
+        push_aabb(g, Vec3::new(x - 0.012, 0.0, z - 0.012), Vec3::new(x + 0.082, 0.34, z + 0.082), post);
+    }
+    // soil: only the top face shows inside the boards
+    let (a, b) = (Vec3::new(mn.x + t, 0.26, mn.z + t), Vec3::new(mx.x - t, 0.26, mx.z - t));
+    let soil = col([0.2, 0.14, 0.09], M_SOIL);
+    for p in [a, Vec3::new(b.x, a.y, a.z), b, a, b, Vec3::new(a.x, a.y, b.z)] {
+        g.push(V { p: p.to_array(), n: [0.0, 1.0, 0.0], c: soil });
+    }
+}
 fn push_disc(g: &mut Vec<V>, c: Vec3, r: f32, up: f32, cc: [f32; 4]) {
     for i in 0..20 {
         let (a0, a1) = (i as f32 / 20.0 * std::f32::consts::TAU, (i + 1) as f32 / 20.0 * std::f32::consts::TAU);
@@ -455,14 +734,9 @@ fn card(fol: &mut Vec<FV>, c: Vec3, a: Vec3, b: Vec3, sn: Vec3, seed: f32, sway:
         fol.push(FV { p: q.to_array(), n: sn.to_array(), cn: cn.to_array(), uv, seed, sway, kind });
     }
 }
-/// Lived-in details: fences, patio set, bins, hose reel, vegetables and a flower border.
-fn props(g: &mut Vec<V>, fol: &mut Vec<FV>, chunks: &mut Vec<Chunk>) {
+/// Lived-in details: fences, patio set, bins, hose reel, tap, mailbox.
+fn props(g: &mut Vec<V>) {
     let wood = col([0.5, 0.4, 0.28], M_WOOD);
-    let mut n = 0i64;
-    let mut r = || {
-        n += 1;
-        rand01(4242, n, 1)
-    };
     // post-and-rail fence along the street, open at the driveway and path
     for (za, zb) in [(0.2f32, 4.0f32), (12.0, 17.85), (19.35, 58.8)] {
         let mut z = za;
@@ -525,45 +799,6 @@ fn props(g: &mut Vec<V>, fol: &mut Vec<FV>, chunks: &mut Vec<Chunk>) {
     let hr = Vec3::new(19.55, 0.0, 13.7);
     push_cyl(g, hr + Vec3::new(0.0, 0.35, -0.15), hr + Vec3::new(0.0, 0.35, 0.15), 0.28, 0.28, 18, col([0.15, 0.45, 0.2], M_PAINT));
     push_aabb(g, hr + Vec3::new(-0.05, 0.0, -0.18), hr + Vec3::new(0.05, 0.62, 0.18), col([0.3, 0.3, 0.32], M_METAL));
-    // vegetables in the raised beds: leafy rosettes
-    for bed in 0..4 {
-        let start = fol.len() as u32;
-        let x = 79.7 + bed as f32 * 3.0;
-        let mut z = 4.35;
-        while z < 13.7 {
-            for row in [-0.35f32, 0.35] {
-                let c = Vec3::new(x + row, 0.32, z);
-                let k = 7 + (r() * 3.0) as usize;
-                let sz = 0.12 + r() * 0.06;
-                for i in 0..k {
-                    let a = i as f32 / k as f32 * std::f32::consts::TAU + r();
-                    let d = Vec3::new(a.cos(), 0.0, a.sin());
-                    let tilt = (d * 0.8 + Vec3::Y * (0.5 + r() * 0.5)).normalize();
-                    let side = Vec3::Y.cross(d).normalize_or(Vec3::X);
-                    card(fol, c + tilt * sz * 0.9, side * sz * 0.8, tilt * sz, (d + Vec3::Y).normalize(), r(), 0.15, 3.0);
-                }
-            }
-            z += 0.45;
-        }
-        chunks.push(Chunk { start, count: fol.len() as u32 - start, c: Vec3::new(x, 0.4, 9.0), r: 5.5 });
-    }
-    // flower borders: under the front bay, and in front of the porch (either side of the path and steps)
-    let start = fol.len() as u32;
-    for (x0, za, zb) in [(18.9f32, 12.4f32, 17.4f32), (20.35, 19.9, 24.2)] {
-        let count = ((zb - za) * 22.0) as usize;
-        for _ in 0..count {
-            let c = Vec3::new(x0 + r() * 1.1, 0.0, za + r() * (zb - za));
-            let h = 0.22 + r() * 0.3;
-            let seed = r();
-            for ang in [0.0f32, std::f32::consts::FRAC_PI_2] {
-                let d = Vec3::new(ang.cos(), 0.0, ang.sin());
-                card(fol, c + Vec3::Y * h, d * 0.09, Vec3::Y * 0.09, Vec3::Y, seed, 0.4, 4.0);
-            }
-            let d = Vec3::new(r() - 0.5, 0.0, r() - 0.5).normalize_or(Vec3::X);
-            card(fol, c + Vec3::Y * h * 0.45, d * 0.1, Vec3::Y * h * 0.45, (d + Vec3::Y).normalize(), seed, 0.3, 3.0);
-        }
-    }
-    chunks.push(Chunk { start, count: fol.len() as u32 - start, c: Vec3::new(20.0, 0.3, 18.3), r: 6.6 });
 }
 
 fn neighbour_house(g: &mut Vec<V>, mn: Vec3, mx: Vec3, wall: [f32; 3], roof: [f32; 3]) {
@@ -589,8 +824,15 @@ fn surroundings(g: &mut Vec<V>) {
         let h = 8.0 + rand01(5, k, 3) * 10.0;
         let w = h * (0.35 + rand01(5, k, 4) * 0.2);
         push_cyl(g, Vec3::new(x, 0.0, z), Vec3::new(x, h * 0.45, z), w * 0.08, w * 0.06, 5, col([0.25, 0.2, 0.15], M_BARK));
-        let shade = 0.7 + 0.3 * rand01(5, k, 6);
-        push_blob(g, Vec3::new(x, h * 0.62, z), Vec3::new(w, h * 0.42, w), col([0.13 * shade, 0.24 * shade, 0.09 * shade], M_LEAF), k as u64, 8, 6);
+        let shade = 0.65 + 0.35 * rand01(5, k, 6);
+        let warm = rand01(5, k, 7);
+        let c = col([(0.11 + 0.06 * warm) * shade, (0.22 + 0.05 * warm) * shade, (0.1 - 0.03 * warm) * shade], M_LEAF);
+        push_blob(g, Vec3::new(x, h * 0.6, z), Vec3::new(w, h * 0.36, w), c, k as u64, 6, 4);
+        for l in 0..(2 + (rand01(5, k, 8) * 3.0) as i64) {
+            let a = rand01(5, k * 7 + l, 9) * std::f32::consts::TAU;
+            let lc = Vec3::new(x + a.cos() * w * 0.55, h * (0.55 + 0.25 * rand01(5, k * 7 + l, 10)), z + a.sin() * w * 0.55);
+            push_blob(g, lc, Vec3::new(w * 0.55, h * 0.26, w * 0.55), c, (k * 7 + l) as u64, 6, 4);
+        }
     }
 }
 
@@ -598,7 +840,7 @@ fn surroundings(g: &mut Vec<V>) {
 mod tests {
     #[test]
     fn geometry_budget() {
-        let (g, _, f, c) = super::build();
+        let (g, _, f, c, _) = super::build();
         println!("static verts {} leaf verts {} chunks {}", g.len(), f.len(), c.len());
         for ch in &c {
             if ch.count > 30_000 { println!("big chunk at {:?}: {} verts", ch.c, ch.count); }
