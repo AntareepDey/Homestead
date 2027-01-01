@@ -330,8 +330,8 @@ pub const COMPOST: Vec2 = Vec2::new(97.0, 12.5);
 pub const TAP3: Vec3 = Vec3::new(19.88, 0.5, 13.0);
 /// Centre of the round teak table on the patio (wash.rs SURFS "Patio table" sits on it).
 pub const PATIO_TABLE: Vec3 = Vec3::new(42.5, 0.0, 15.0);
-const SEEN_FRONT: usize = 18;
-const SEEN_BACK: usize = 19;
+pub const SEEN_FRONT: usize = 18;
+pub const SEEN_BACK: usize = 19;
 
 /// What one pixel of the GPU nozzle view (rendered through the spray fan) hit.
 #[derive(Clone, Copy, Debug)]
@@ -561,7 +561,11 @@ impl World {
             // a long lance is hard to aim: it wobbles
             (look + up * (self.rt * 2.9).sin() * 0.035 + right * (self.rt * 2.1).cos() * 0.035).normalize()
         } else {
-            look
+            // the wand is held at the hip, below the eye: point it at whatever the crosshair covers, so the jet
+            // lands where you look (no closer than 1.6 m, or the aim point would be behind the tip)
+            let eye = self.eye();
+            let t = self.raycast(eye, look, 12.0).map_or(12.0, |h| h.0).max(1.6);
+            (eye + look * t - self.nozzle_pos()).normalize_or(look)
         }
     }
     pub fn look_dir(&self) -> Vec3 {
@@ -848,7 +852,6 @@ impl World {
             match e {
                 EV_STORM => self.env.post(day, "Mrs Pritchard, next door", "That wind!", "Your oak dropped a few limbs into the lawn last night. Mind the greenhouse glass when you clear up."),
                 EV_HURRICANE => self.env.post(day, "Council emergency team", "After the hurricane", "Please report fallen trees blocking the road. Keep clear of downed lines."),
-                EV_FROST => self.env.post(day, "Mrs Pritchard, next door", "Frost", "First frost of the season this morning. You'll want to drain that washer of yours before the real cold."),
                 _ => {}
             }
         }
@@ -1019,12 +1022,20 @@ pub fn ray(ro: Vec3, rd: Vec3, max: f32) -> Option<(f32, Option<(usize, f32, f32
             let (tn, tf) = (t1.min(t2).max_element(), t1.max(t2).min_element());
             (tn <= tf && tf > 0.0).then_some(tn)
         };
-        let (cmn, cmx) = (Vec3::new(CAR_X.0, 0.15, CAR_Z.0), Vec3::new(CAR_X.1, CAR_H, CAR_Z.1));
-        if let Some(t) = slab(cmn, cmx) {
-            let p = ro + rd * t;
-            let n = if (p.y - cmx.y).abs() < 0.01 { Vec3::Y } else if (p.z - cmn.z).abs() < 0.01 { Vec3::NEG_Z } else if (p.z - cmx.z).abs() < 0.01 { Vec3::Z } else { Vec3::X };
-            let (u, v) = car_uv(p, n);
-            take(t, Some((SI_CAR, u, v)));
+        // the car as two boxes, body below the waistline and the narrower cabin above it: one box round the whole
+        // car put the crosshair's aim point in mid-air beside the windows, and the washer jet sailed over the roof
+        let waist = 0.85;
+        let car = [
+            (Vec3::new(CAR_X.0, 0.15, CAR_Z.0), Vec3::new(CAR_X.1, waist, CAR_Z.1)),
+            (Vec3::new(CAR_X.0 + 1.1, waist, CAR_Z.0 + 0.25), Vec3::new(CAR_X.0 + 3.2, CAR_H, CAR_Z.1 - 0.25)),
+        ];
+        for (cmn, cmx) in car {
+            if let Some(t) = slab(cmn, cmx) {
+                let p = ro + rd * t;
+                let n = if (p.y - cmx.y).abs() < 0.01 { Vec3::Y } else if (p.z - cmn.z).abs() < 0.01 { Vec3::NEG_Z } else if (p.z - cmx.z).abs() < 0.01 { Vec3::Z } else { Vec3::X };
+                let (u, v) = car_uv(p, n);
+                take(t, Some((SI_CAR, u, v)));
+            }
         }
         for b in BOXES.iter().filter(|b| (b.solid || b.min.y > 1.0) && b.mat != 5 && b.mat != 3) {
             if let Some(t) = slab(b.min, b.max) {
@@ -1054,6 +1065,7 @@ impl World {
                 self.next_step = (self.game_min / 10.0).floor() * 10.0 + 10.0;
                 self.events.push(self.summary());
             }
+            self.coach_tick(dt);
             return vec![];
         }
         self.realtime = true; // drying is done per frame below, not in the 10-minute steps
@@ -1173,6 +1185,11 @@ impl World {
         let mut sprays = vec![];
         self.spraying = None;
         self.spray_view = None;
+        self.x.coach.hurt = None;
+        if self.tool != T_WASHER || !i.use_ {
+            self.x.coach.spray_g = None;
+            self.x.coach.spray_mat = None;
+        }
         self.spray_p = 0.0;
         let deck = self.pos.xz() + fwd.xz() * 0.6;
         match self.tool {
@@ -1196,11 +1213,11 @@ impl World {
                     if u.gas {
                         self.fuel = (self.fuel - dt / 2700.0).max(0.0);
                     }
-                    if self.dry_days >= 21.0 {
-                        self.prompt = "Hosepipe ban in force: a neighbour may report you".into();
-                    }
                     if self.hose.kinked {
                         self.prompt = "Hose kinked: pressure drops. Pull it straight".into();
+                    }
+                    if self.dry_days >= 21.0 {
+                        self.prompt = "Hosepipe ban in force: a neighbour may report you".into(); // the ban matters more than a kink
                     }
                     sprays = self.spray(eye, look, dt);
                     self.spraying = self.spraying.filter(|&si| washable(si)); // the spray just runs off the house and greenhouse
@@ -1306,6 +1323,10 @@ impl World {
             }
         }
         self.place_hints();
+        if let Some(si) = self.x.coach.hurt {
+            let what = match SURFS[si].mat { S_CAR => "stripping the paint", S_CLAD | S_DECK | S_TEAK => "furring the wood", _ => "etching the surface" };
+            self.prompt = format!("Too close: you're {what}. Step back or use a wider tip");
+        }
         if self.pos.xz().distance(DOOR) < 3.0 && self.prompt.is_empty() {
             self.prompt = "Front door. Phone (P) > Sleep".into();
         }
@@ -1314,6 +1335,7 @@ impl World {
                 self.prompt = hint;
             }
         }
+        self.coach_tick(dt);
         sprays
     }
 
@@ -1330,7 +1352,7 @@ impl World {
         }
         if self.tool == T_WASHER && self.pos.xz().distance(GARAGE) < 4.0 {
             let u = &UNITS[self.unit];
-            return Some(format!("E: service the washer ({}{}). T: change unit", if u.gas { "refuel, " } else { "" }, if self.env.washer_drained { "prime pump" } else { "drain pump for winter" }));
+            return Some(format!("E: service the washer ({}{}). V: change unit", if u.gas { "refuel, " } else { "" }, if self.env.washer_drained { "prime pump" } else { "drain pump for winter" }));
         }
         None
     }
@@ -1409,6 +1431,7 @@ impl World {
                     self.seen[si] = true;
                     self.spray_p = j.p;
                     self.spray_dist = 0.05;
+                    self.coach_sample(si, uu, vv, j.p, false, hot, dt);
                     out.push(Spray { from: c + Vec3::Y * 0.12, to: c });
                 }
                 _ => self.prompt = "The surface cleaner only works on flat paving and decking".into(),
@@ -1450,6 +1473,7 @@ impl World {
                 }
             }
         }
+        let (mut centre, mut gutter) = ((f32::MAX, None), false);
         let n_hits = hits.len().max(1) as f32;
         let per_sample = if fresh { 16.0 / n_hits.max(16.0) } else { 1.0 };
         for (si, uu, vv, t, cos, a) in hits {
@@ -1474,9 +1498,46 @@ impl World {
             self.seen[si] = true;
             self.spray_p = self.spray_p.max(p);
             self.spray_dist = t;
+            if a.abs() < centre.0 {
+                centre = (a.abs(), Some((si, su, sv, p)));
+            }
+            if !soap && washable(si) && p > damage_strength(si, sv) {
+                self.x.coach.hurt = Some(si);
+            }
+            gutter |= self.attach == 2 && is_house_surf(si) && sv > SURFS[si].h * 0.6;
+        }
+        if gutter {
+            self.env.gutter_clog = (self.env.gutter_clog - 0.025 * dt).max(0.0); // the lance flushes the eaves out
+        }
+        if let Some((si, u, v, p)) = centre.1 {
+            self.coach_sample(si, u, v, p, soap, hot, dt);
         }
         self.check_finds(dt);
         out
+    }
+
+    /// What the middle of the jet is doing, for the coach and the HUD: the grime there, whether this pressure can
+    /// shift it, and how long the surface has stayed barely clean.
+    fn coach_sample(&mut self, si: usize, u: f32, v: f32, p: f32, soap: bool, hot: bool, dt: f32) {
+        if !washable(si) {
+            return;
+        }
+        let s = &self.surfaces[si];
+        let i = texel(s, u, v);
+        let g = s.g[i];
+        let thr = thresholds(s, i, self.now_rel(), hot);
+        let c = &mut self.x.coach;
+        c.spray_g = Some(g);
+        c.spray_mat = Some(SURFS[si].mat);
+        if soap {
+            c.soap = Some((self.chem, self.game_min));
+            return;
+        }
+        for k in 0..3 {
+            // mineral has its own tip: no pressure ever moves it
+            c.stuck[k] = if g[k] > 0.1 && p <= thr[k] { c.stuck[k] + dt } else { 0.0 };
+        }
+        c.low_clean = if self.clean_cache[si] < 5.0 { c.low_clean + dt } else { 0.0 };
     }
 
     fn check_finds(&mut self, dt: f32) {
@@ -1522,18 +1583,23 @@ impl World {
                 let p = eye + look * t;
                 let snow = self.env.snow_at(p.x, p.z);
                 let snow_txt = if snow > 0.3 { format!("\nSnow {snow:.0} cm") } else { String::new() };
+                if let Some(b) = self.x.garden.bed_at(p.xz()) {
+                    return self.bed_text(b, p.xz()) + &snow_txt;
+                }
                 match self.turf.cell(p.x, p.z) {
                     Some(c) if self.turf.kind[c] & 15 <= MEADOW => {
                         self.seen[if p.x < 20.0 { SEEN_FRONT } else { SEEN_BACK }] = true;
                         let state = if self.dormant_days > 7.0 { "dormant" } else if self.turf.health[c] < 0.4 { "stressed / scalped" } else { "healthy" };
                         let leaves = if self.env.leaves[c] > 0.3 { "  Leaf litter" } else { "" };
+                        let moist = crate::soil::cell(p.x, p.z).map_or(self.moisture, |i| self.soil.moist[i]);
+                        let sick = if self.turf.health[c] < 0.6 && self.dormant_days <= 7.0 { "\nSomething's wrong here: P › Lawn, then the soil kit" } else { "" };
                         format!(
-                            "{}: {:.0} mm, {}{leaves}\nHealth {:.0}%  Soil moisture {:.0}%  Soil {:.0}°C{snow_txt}",
+                            "{}: {:.0} mm, {}{leaves}\nHealth {:.0}%  Soil moisture {:.0}%  Soil {:.0}°C{snow_txt}{sick}",
                             if self.turf.kind[c] & 15 == MEADOW { "Meadow" } else { "Lawn" },
                             self.turf.h[c],
                             state,
                             self.turf.health[c] * 100.0,
-                            self.moisture * 100.0,
+                            moist * 100.0,
                             self.hour().soil_t
                         )
                     }
@@ -1543,6 +1609,28 @@ impl World {
             }
             None => String::new(),
         }
+    }
+
+    /// What F shows on a bed: its soil and weeds, and the plant you're looking at.
+    pub(crate) fn bed_text(&self, b: usize, at: Vec2) -> String {
+        let g = &self.x.garden;
+        let bed = &g.beds[b];
+        let soil = if bed.moist < 0.25 { "dry: water it" } else if bed.moist > 1.05 { "waterlogged" } else if bed.moist < 0.4 { "drying" } else { "moist" };
+        let mut t = format!("{}\nSoil {:.0}% ({soil})  Weeds {:.0}%{}", bed.name, bed.moist * 100.0, bed.weeds * 100.0, if bed.mulch > 0.2 { "  Mulched" } else { "" });
+        if let Some(i) = g.plant_near(at, 0.5) {
+            let pl = &g.plants[i];
+            let s = &crate::garden::SPECIES[pl.sp as usize];
+            let pest = ["", "aphids", "slugs", "caterpillars", "birds", "rabbits"][pl.pest_kind.min(5) as usize];
+            t += &format!(
+                "\n{}: {}{}  Health {:.0}%{}",
+                s.name,
+                crate::garden::STAGES[pl.stage.min(7) as usize],
+                if pl.ripe >= 0.95 && s.harvest.1 > 0.0 { ", ripe (E: harvest)" } else { "" },
+                pl.health * 100.0,
+                if pest.is_empty() { String::new() } else { format!("  Pests: {pest}") }
+            );
+        }
+        t
     }
 
     /// Curb appeal 0-100 from what a passer-by sees: front 70%, back 30%.
@@ -1617,9 +1705,11 @@ impl World {
             }
             s / n.max(1) as f32
         };
+        // no mowing while the grass is dormant in the cold: it isn't growing, and cutting it only stresses it
+        let growing = self.weather.day_summary((self.game_min / 1440.0).floor() as i64).is_none_or(|s| s.1 >= 8.0);
         for (k, name, x0, x1) in [(SEEN_FRONT, "front", 0, 200), (SEEN_BACK, "back", 400, TW)] {
             let h = avg(x0, x1);
-            if self.seen[k] && h > 65.0 {
+            if self.seen[k] && h > 65.0 && growing {
                 a.push((format!("mow:{name}"), format!("Mow the {name} lawn (avg {h:.0} mm, max 1/3 per cut)")));
             }
         }

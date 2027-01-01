@@ -11,6 +11,7 @@ pub mod economy;
 pub mod life;
 pub mod story;
 pub mod game;
+pub mod coach;
 pub mod props;
 #[cfg(target_arch = "wasm32")]
 mod render;

@@ -86,6 +86,12 @@ var CSS = `
 #phone .vh button { background: none; border: 0; color: #0a84ff; font: 17px system-ui; padding: 2px 4px; cursor: pointer; }
 #phone .vh h2 { margin: 0; font-size: 26px; font-weight: 700; flex: 1; }
 #phone .vb { flex: 1; overflow-y: auto; overflow-x: hidden; padding: 0 14px 44px; }
+#phone .gt { width: 100%; border-collapse: collapse; font-size: 13px; line-height: 1.35; margin-top: 8px; }
+#phone .gt td { padding: 6px 6px 6px 0; border-top: 1px solid #eee; vertical-align: top; }
+#phone .gt td:first-child { width: 30%; }
+#phone details.pc summary { cursor: pointer; list-style: none; }
+#phone details.pc summary::after { content: "›"; float: right; color: #c7c7cc; transition: transform .2s; }
+#phone details.pc[open] summary::after { transform: rotate(90deg); }
 #phone .pc { background: #fff; border-radius: 14px; padding: 12px 14px; margin-bottom: 12px; box-shadow: 0 1px 2px #0001; }
 #phone .view.dark .pc { background: #1c1c1e; }
 #phone .muted { color: #8e8e93; font-size: 12px; }
@@ -140,7 +146,86 @@ var APPS = [
   { id: "Build", ico: "\uD83D\uDD28", bg: "linear-gradient(135deg,#ffcc00,#d68a00)" },
   { id: "Lawn", ico: "\uD83C\uDF31", bg: "linear-gradient(135deg,#34c759,#0a6b2b)" },
   { id: "Dog", ico: "\uD83D\uDC15", bg: "linear-gradient(135deg,#d6a36e,#8a5a2b)" },
-  { id: "Radio", ico: "\uD83D\uDCFB", bg: "linear-gradient(135deg,#5e5ce6,#2c2a9e)" }
+  { id: "Radio", ico: "\uD83D\uDCFB", bg: "linear-gradient(135deg,#5e5ce6,#2c2a9e)" },
+  { id: "Guide", ico: "\uD83D\uDCD6", bg: "linear-gradient(135deg,#f4a259,#c8553d)" }
+];
+var row = (...c) => `<tr>${c.map((x, i) => i ? `<td>${x}</td>` : `<td><b>${x}</b></td>`).join("")}</tr>`;
+var GUIDE = [
+  ["Start here", `<table class="gt">
+    ${row("Move", "W A S D · Shift hurry · C crouch")}${row("Look", "click the view, then the mouse (or drag, or arrow keys)")}
+    ${row("Use", "left mouse or Space")}${row("Adjust", "mouse wheel: tip, deck height, mode")}
+    ${row("Tools", "hold Tab, or keys 1–9 and 0; H puts them away")}${row("Interact", "E: pick up, unpack, drain, weed, harvest")}
+    ${row("Inspect", "hold F on anything: grime, grass, damage")}${row("Phone", "P · watch: hold Q")}</table>
+    <p class="muted">Walk the lot and inspect things: jobs you spot go on Chores and tick themselves off when they're done. Sleep at the front door (Clock app).</p>`],
+  ["Washing: what to use where", `<table class="gt">
+    ${row("Driveway<br><span class=muted>concrete</span>", "Surface cleaner (R) for the open area; wand + yellow 15° for edges. Detergent for algae and oil, Degreaser on the oil patch, Efflorescence cleaner on white bloom. Seal when done. Red 0°: no closer than 50 cm.")}
+    ${row("Patio<br><span class=muted>stone</span>", "Surface cleaner + Detergent. Shady, so algae regrows: Biocide and leave it 2–5 days. Red 0°: no closer than 55 cm.")}
+    ${row("Car<br><span class=muted>paint</span>", "Wand, white 40° tip from 60 cm+ (green from 90 cm). Detergent first, rinse roof down. Never red or yellow. No surface cleaner.")}
+    ${row("Fence, shed<br><span class=muted>softwood</span>", "White 40° from 30 cm or green from 60 cm. Detergent, or Biocide for algae. Hard jets fur the grain.")}
+    ${row("Teak table", "White tip, or green from 50 cm. Detergent lifts the grey.")}
+    ${row("Gutters", "Extension lance (R), aim up along the roof edge.")}</table>`],
+  ["Grime: what it is, what shifts it", `<table class="gt">
+    ${row("Dirt", "grey film", "Any tip. Comes straight off.")}
+    ${row("Algae", "green, in shade", "Needs real pressure: Detergent first (3 min), a narrower tip close up, the surface cleaner or hot water. Biocide kills it over days.")}
+    ${row("Oil", "dark patch", "Degreaser (2 min) or Detergent, then rinse. Hot water melts it.")}
+    ${row("Mineral", "white bloom", "Only Efflorescence cleaner, then a hard rinse. Pressure alone never moves it.")}</table>
+    <p class="muted">"% clean" counts a patch only when all four are gone. Hold F to see which are left.</p>`],
+  ["Tips (nozzles)", `<table class="gt">
+    ${row("\uD83D\uDD34 0°", "Pencil jet, full pressure. Stubborn spots on concrete only.")}
+    ${row("\uD83D\uDFE1 15°", "Strong and narrow. Concrete and stone edges.")}
+    ${row("\uD83D\uDFE2 25°", "The all-rounder for hard floors and walls.")}
+    ${row("⚪ 40°", "Gentle and wide. Paint, wood, glass, rinsing.")}
+    ${row("⚫ Soap", "Low pressure: puts on the chemical chosen with G. Doesn't clean.")}
+    ${row("\uD83D\uDFE0 Turbo", "A spun 0° jet: fast on concrete, leaves swirls if you linger.")}</table>
+    <p class="muted">Closer is stronger: halve the distance and the jet hits about four times harder. Too close and it etches, furs or strips; the prompt warns you.</p>`],
+  ["Chemicals", `<table class="gt">
+    ${row("How", "G picks it → wheel to the black soap tip → coat → wait for the timer → back to a cleaning tip → rinse.")}
+    ${row("Detergent", "Algae, oil, general grime. Ready in ~3 min. Rinse within ~8 min (4 in heat) or it dries to a white residue.")}
+    ${row("Degreaser", "Oil. Ready in ~2 min. Same rinse window.")}
+    ${row("Efflorescence cleaner", "White mineral bloom. Ready in ~3 min, then rinse hard (surface cleaner, or yellow up close) within 20 min or the acid etches.")}
+    ${row("Biocide", "Kills algae at the root over 2–5 days. No rinse: rain does it.")}
+    ${row("Sealer", "On a clean, dry surface. Grime builds 4× slower for four months.")}</table>`],
+  ["Washer kit", `<table class="gt">
+    ${row("Wand", "The standard lance. The jet lands where you look.")}
+    ${row("Surface cleaner", "Hood with spinning jets: fast, even, floors only.")}
+    ${row("Extension lance", "Reaches high (gutters). Sways.")}
+    ${row("Units", "V at the garage: electric 1,800 PSI, gas 3,100 PSI, hot-water. E at the garage drains the pump before frost.")}
+    ${row("Hose", "25 m from the tap by the garage. A kink cuts the pressure.")}</table>`],
+  ["Lawn", `<table class="gt">
+    ${row("Mowing", "Never more than a third off at once: lower the deck in stages. Not when it's wet, frosty or below 5 °C.")}
+    ${row("Bag or mulch", "G: bag the clippings for compost, or mulch them to feed the lawn.")}
+    ${row("Sick patches", "One cause each: buried rubble, a leak, compaction, hunger, grubs, the dog. The Lawn app says what to test; the soil kit tests; the spade digs it out; reseed.")}
+    ${row("Buried things", "Show in dry spells as brown patches, or where the dog paws. Probe (soil kit) → spade on the spot → E lifts it out → wheel to backfill → spreader, Grass seed. Finds go to Memories; show Ruth (west fence).")}
+    ${row("Feeding", "Soil strips or the lab first. Low N: fertiliser. Acid: lime. Alkaline: sulfur. Spreader, straight overlapping lines.")}
+    ${row("Care", "Aerate compacted ground, scarify thatch and moss, top-dress to level. Spring and autumn.")}
+    ${row("Leaves", "Rake or blow, bag, compost. Left lying, they smother the grass.")}</table>`],
+  ["Garden", `<table class="gt">
+    ${row("Reading a bed", "Hold F on it: soil moisture, weeds, and the crop you're looking at (stage, health, pests).")}
+    ${row("Watering", "Hose (7), aim at the bed. Under 25% is dry. Water at dawn. The greenhouse benches never get rain.")}
+    ${row("Planting", "Seeds tool in a bed or on the greenhouse benches, a hand's width apart. Shop › Seeds lists each crop's months. Tender crops die in frost: greenhouse.")}
+    ${row("Pests", "Slugs, aphids, caterpillars: empty hands, E on the plant (slug pellets clear a bed). Birds: Net. Rabbits: Fence (Garden app).")}
+    ${row("Weeding", "Empty hands (H), face the bed, E. Mulch keeps weeds down.")}
+    ${row("Greenhouse", "Vents open on warm days (E at the door), heater on frosty nights (Garden app).")}
+    ${row("Compost", "Two parts browns (leaves) to one green (clippings). Turn it with E at the bays.")}
+    ${row("Harvest", "E on a ripe plant. Sell at the roadside stand or cook.")}</table>`],
+  ["Weather and seasons", `<table class="gt">
+    ${row("Frost", "Drain the washer pump (washer out, E at the garage) or it cracks. Greenhouse heater on. Don't mow.")}
+    ${row("Snow", "Shovel the front path and driveway, then grit. Two days snowed in and the council writes.")}
+    ${row("Rain", "No washing (chemicals rinse off) or mowing (wet grass tears). Biocide likes it. Workbench day.")}
+    ${row("Heatwave", "Water at dawn, raise the deck, wash early (detergent dries fast).")}
+    ${row("Drought", "After three dry weeks: a hosepipe ban. No hose or washer until it rains.")}
+    ${row("Storm", "Debris on the lawn (E to carry it to the compost), blocked gutters, cracked panes.")}
+    ${row("Hurricane", "About two days without power: electric tools dead. Fallen trees need a chainsaw.")}
+    ${row("Hail", "Cracks greenhouse panes. Replacements in the Shop.")}
+    ${row("Winter", "Below 5 °C grass doesn't grow: leave the mower be.")}
+    ${row("Night", "Hard to see grime. Sleep at the front door.")}</table>`],
+  ["Around the lot", `<table class="gt">
+    ${row("Workbench", "Behind the garage. Worn parts cause symptoms: clean, replace, sharpen, top up, adjust. A cracked pump is replaced here.")}
+    ${row("Engines", "Petrol goes stale in a month: Fresh fuel or stabiliser. Winterise in November.")}
+    ${row("Lights", "Ladder and an LED bulb; switch the outdoor circuit OFF at the panel under the carport first.")}
+    ${row("Shop", "Orders arrive next morning as boxes on the driveway: E to unpack.")}
+    ${row("Curb appeal", "How the neighbours see it from the road. Let it slide and the council writes, then fines.")}
+    ${row("Sleep", "Front door, then Clock › Go to bed. The lot keeps living: grass grows, rain falls.")}</table>`]
 ];
 var DOCK = ["Chores", "Shop", "Mail", "Camera"];
 function wxIcon(h) {
@@ -228,7 +313,7 @@ function makePhone(d) {
         <div class="clockw"><span>${esc(data.dow)} ${esc(data.date.split(",")[0])}</span><b>${esc(data.time)}</b></div>
         <div class="widgets">
           <div class="wdg" data-app="Weather"><div class="muted" style="color:#fffc">${esc(data.place)}</div><div class="big">${wxIcon(data.now)} ${Math.round(data.now.t)}°</div><div>${wxText(data.now)}</div></div>
-          <div class="wdg" data-app="Chores"><div class="muted" style="color:#fffc">Chores</div><div class="big">${g.length ? `${done}/${g.length}` : "✓"}</div><div>${g.length && done === g.length ? "All done \uD83C\uDF89" : g.length ? "jobs done today" : "Nothing known yet"}</div></div>
+          <div class="wdg" data-app="Chores"><div class="muted" style="color:#fffc">Chores</div><div class="big">${g.length ? `${done}/${g.length}` : "✓"}</div><div>${g.length && done === g.length ? data.curb >= 70 ? "All done \uD83C\uDF89" : "Look around (F)" : g.length ? "jobs done today" : "Nothing known yet"}</div></div>
         </div>
         <div class="grid">${APPS.filter((a) => !DOCK.includes(a.id)).map((a) => icon(a.id)).join("")}</div>
         <div class="dock">${DOCK.map(icon).join("")}</div></div>`;
@@ -258,7 +343,8 @@ function makePhone(d) {
       const rows = (list) => list.map((c) => `<div class="row ${c.done ? "done" : ""}"><button class="chk ${c.done ? "on" : ""} ${c.custom ? "man" : ""}" ${c.custom ? `data-tog="${c.i}"` : 'title="Ticks itself off when the job is done"'} aria-label="${c.done ? "done" : "to do"}">${c.done ? "✓" : ""}</button>
           <span class="txt" style="flex:1">${esc(c.text)}</span>${c.done ? `<span class="muted">${esc(c.done)}</span>` : ""}${c.custom || c.done ? `<button class="chk" data-del="${c.i}" title="Remove" style="border:0;color:#c7c7cc">✕</button>` : ""}</div>`).join("");
       return view("Chores", `
-        ${all ? `<div class="pc" style="background:linear-gradient(135deg,#34c759,#30b0c7);color:#fff"><b style="font-size:18px">All done for today \uD83C\uDF89</b><div>The neighbours rate the place ${Math.round(p.curb)}/100.</div></div>` : ""}
+        ${all && p.curb >= 70 ? `<div class="pc" style="background:linear-gradient(135deg,#34c759,#30b0c7);color:#fff"><b style="font-size:18px">All done for today \uD83C\uDF89</b><div>The neighbours rate the place ${Math.round(p.curb)}/100.</div></div>` : ""}
+        ${all && p.curb < 70 ? `<div class="pc" style="background:#eef6ff"><b>Nothing else on the list yet</b><div class="muted">The neighbours only rate the place ${Math.round(p.curb)}/100. Walk the lot and hold F on things to find the jobs.</div></div>` : ""}
         <div class="pc" style="display:flex;align-items:center;gap:14px">${ring(p.curb)}<div><b>Curb appeal</b><div class="muted">How the neighbours see the place. Worst: ${p.items.slice(0, 3).map((x) => esc(x[0].toLowerCase())).join(", ")}</div></div></div>
         <div class="pc"><b>Today</b> <span class="muted">· ${done} of ${g.length} done</span><div class="prog"><i style="width:${g.length ? 100 * done / g.length : 0}%"></i></div>
           ${g.length ? rows(g) : `<p class="muted">Walk the lot and inspect things (F) — jobs you spot land here and tick themselves off when they're done.</p>`}</div>
@@ -358,6 +444,8 @@ function makePhone(d) {
         <div class="pc">Fed${bar(dg.hunger, false)}Water${bar(dg.thirst, false)}Energy${bar(dg.energy, true)}Bond${bar(dg.bond, true)}Clean${bar(dg.dirt, false)}</div>
         <div class="pc"><button class="btn" data-ball>Throw the ball (B)</button> <button class="btn" data-rename="${esc(dg.name)}">Rename</button><div class="muted" style="margin-top:6px">Bowls are by the back door (E). Bath: the hose on its gentle setting. A gravel potty area (Build) stops the yellow spots. If ${esc(dg.name)} paws at the lawn, something may be buried there.</div></div>`);
     }
+    if (a === "Guide")
+      return view("Guide", `<p class="muted" style="margin:0 4px 10px">Everything the tips told you, in one place.</p>` + GUIDE.map(([t, h]) => `<details class="pc"><summary><b>${t}</b></summary>${h}</details>`).join(""));
     if (a === "Radio") {
       const [on, ch] = p.life.radio;
       const CH = ["Rock 98", "Country Gold", "Classic Hits", "Chill FM", "SportsTalk 1210"];
@@ -498,6 +586,7 @@ function makePhone(d) {
     app = a;
     mailOpen = null;
     photoView = null;
+    d.call("coach_note", a);
     render();
   }
   function back() {
@@ -556,6 +645,7 @@ var CSS2 = `
 #wheel .seg { transition: transform .1s ease-out; }
 #wheel .seg text { font-size: 30px; text-anchor: middle; dominant-baseline: central; }
 #wheel .seg.no text { opacity: .35; }
+#wheel .seg text.nm { font: 600 10.5px system-ui; fill: #fff; letter-spacing: .02em; }
 #wheel .seg.sel path { fill: url(#wsel); stroke: #fffc; stroke-width: 2; }
 #wheel .hole { fill: #0000001f; stroke: #ffffff40; stroke-width: 1.2; }
 #wheel .mid { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); width: 190px; text-align: center; color: #fff; text-shadow: 0 1px 3px #000a; }
@@ -572,6 +662,7 @@ var CSS2 = `
 #vf .flash { position: absolute; inset: 0; background: #fff; animation: vf-flash .35s forwards; } @keyframes vf-flash { to { opacity: 0 } }
 #vf .rec { color: #ff3b30; }
 `;
+var SHORT = ["Hands", "Washer", "Mower", "Shovel", "Spreader", "Rake", "Hose", "Trimmer", "Blower", "Soil kit", "Spade", "Lawn care", "Seeds", "Hedge", "Saw"];
 function makePanels(d) {
   const st = document.createElement("style");
   st.textContent = CSS2;
@@ -593,7 +684,8 @@ function makePanels(d) {
       const a = i * step - Math.PI / 2, a0 = a - step / 2 + gap, a1 = a + step / 2 - gap;
       return `<g class="seg ${t[1] ? "" : "no"}" style="--dx:${(Math.cos(a) * 12).toFixed(1)}px;--dy:${(Math.sin(a) * 12).toFixed(1)}px">
         <path d="M${pt(R1, a0)}A${R1},${R1} 0 0 1 ${pt(R1, a1)}L${pt(R0, a1)}A${R0},${R0} 0 0 0 ${pt(R0, a0)}Z"/>
-        <text transform="translate(${pt((R0 + R1) / 2, a)})">${ICONS[i] ?? "•"}</text></g>`;
+        <text transform="translate(${pt((R0 + R1) / 2 + 8, a)}) translate(0 -8)">${ICONS[i] ?? "•"}</text>
+        <text class="nm" transform="translate(${pt((R0 + R1) / 2 + 8, a)}) translate(0 19)">${SHORT[i] ?? ""}</text></g>`;
     }).join("")}</svg><div class="mid" id="wheelmid"></div></div>`;
     wheel.hidden = false;
     wheelOpen = true;
@@ -1302,11 +1394,16 @@ async function checkpointsScreen(back) {
 $("cpback").onclick = () => cpBack === "pause" ? openPause() : titleScreen();
 var form = $("ngform");
 var geo = null;
-form.addEventListener("change", () => {
+function syncForm() {
   const set = form.elements.namedItem("mode").value === "1";
   $("realopts").hidden = set;
   $("setopts").hidden = !set;
-});
+  const h = new Date().getHours();
+  $("arrive").hidden = set || h >= 7 && h < 18;
+  $("arrivenow").textContent = `It's ${new Date().toTimeString().slice(0, 5)} and dark out`;
+}
+form.addEventListener("change", syncForm);
+syncForm();
 $("date").valueAsDate = new Date;
 $("ngback").onclick = () => titleScreen();
 $("geo").onclick = () => navigator.geolocation.getCurrentPosition((p) => {
@@ -1337,12 +1434,15 @@ form.onsubmit = async (e) => {
         return void ($("ngerr").textContent = "Could not reach the weather service. Try Set mode offline.");
       }
     }
-    opts = { seed, mode, preset: Math.abs(loc.lat) < 30 ? 4 : 0, lat: loc.lat, lon: loc.lon, city: name, start_min: localMinutes(Date.now()) };
+    let start = localMinutes(Date.now());
+    if (!$("arrive").hidden && form.elements.namedItem("arrive").value === "1")
+      start = Math.floor(start / 1440) * 1440 + (start % 1440 >= 8 * 60 ? 1440 : 0) + 8 * 60;
+    opts = { seed, mode, preset: Math.abs(loc.lat) < 30 ? 4 : 0, lat: loc.lat, lon: loc.lon, city: name, start_min: start };
   } else {
     const d = $("date").valueAsDate || new Date;
     opts = { seed, mode, preset: +$("preset").value, lat: null, lon: null, city: "", start_min: d.getTime() / 60000 };
   }
-  pendingSetup = { dog: $("dogname").value.trim() || "Biscuit", preset: +form.elements.namedItem("difficulty").value };
+  pendingSetup = { dog: $("dogname").value.trim() || "Biscuit", preset: +form.elements.namedItem("difficulty").value, guided: form.elements.namedItem("tutorial").value === "0" };
   for (const c of await listCheckpoints())
     await removeFile(c.name), await removeFile(thumbOf(c.name));
   await removeFile(THUMB);
@@ -1374,6 +1474,7 @@ function enterGame() {
     pendingSetup = null;
     call("adopt_dog", s.dog);
     call("set_rules", s.preset, true, true, true, true, false);
+    call("coach_start", s.guided);
   }
   show(null);
   $("hud").hidden = false;
@@ -1391,6 +1492,7 @@ var TIPS = [
 ];
 var unlockingOnPurpose = false;
 var lockFailed = false;
+var looked = false;
 function lock() {
   if (!playing || paused || phoneOpen || revealOpen)
     return;
@@ -1415,7 +1517,7 @@ document.addEventListener("pointerlockchange", () => {
 document.addEventListener("pointerlockerror", () => (lockFailed = true, updateLookHint()));
 function updateLookHint() {
   const locked = document.pointerLockElement === canvas;
-  $("lookhint").hidden = !playing || paused || phoneOpen || revealOpen || locked;
+  $("lookhint").hidden = !playing || paused || phoneOpen || revealOpen || locked || lockFailed && looked;
   $("lookhint").textContent = lockFailed ? "Drag with the mouse (or use the arrow keys) to look around · Esc pauses" : "Click to look around · then move the mouse to turn · Esc pauses";
 }
 canvas.addEventListener("click", () => lock());
@@ -1678,7 +1780,11 @@ var SETTINGS = [
       ...p.mode === 1 ? [
         { label: "Clock speed", desc: "How fast time passes on the lot.", range: [() => p.clock, (v) => (p.clock = v, call("set_clock", v, p.keep_running)), 1, 60, 0.5, (v) => `${v}×`] },
         { label: "Keep time running", desc: "The lot carries on living while the game is closed.", bool: [() => p.keep_running, (v) => (p.keep_running = v, call("set_clock", p.clock, v))] }
-      ] : [{ label: "Clock", desc: "Realistic mode follows real time and real weather: the clock runs at 1.5× and keeps going while you are away.", info: "<b>1.5× · always on</b>" }]
+      ] : [{ label: "Clock", desc: "Realistic mode follows real time and real weather: the clock runs at 1.5× and keeps going while you are away.", info: "<b>1.5× · always on</b>" }],
+      "Tutorial",
+      { label: "Tips", desc: "A short card the first time you meet a new tool, surface, kind of grime or weather. The full handbook is always in Phone › Guide.", bool: [() => p.tutorial.on, (v) => (p.tutorial.on = v, call("coach_set", v))], redraw: true },
+      ...p.tutorial.guided ? [{ label: "Guided first day", desc: `You're on step ${p.tutorial.guided} of 8. Skipping keeps the tips.`, act: [() => "Skip", () => (p.tutorial.guided = 0, call("coach_skip"))], redraw: true }] : [],
+      { label: "Show tips again", desc: "Forget which tips you've seen, so each shows again the next time it applies.", act: [() => "Reset", () => call("coach_reset")] }
     ];
   } },
   { name: "Graphics", rows: async () => [
@@ -1895,6 +2001,8 @@ addEventListener("mousemove", (e) => {
   const locked = document.pointerLockElement === canvas;
   if (panels.isWheel())
     return panels.wheelMove(e.movementX, e.movementY);
+  if (dragging && !looked)
+    looked = true, updateLookHint();
   if (locked || dragging) {
     busAdd(0, e.movementX * settings.sens * 1e6 * (camOn ? Math.min(1, panels.cam.fov / 50) : 1));
     busAdd(1, e.movementY * settings.sens * 1e6 * (settings.invert ? -1 : 1));
@@ -1957,6 +2065,8 @@ function pump(t) {
   let inspect = !!k("KeyF"), sprint = !!(k("ShiftLeft") || k("ShiftRight")), crouch = !!(k("ControlLeft") || k("KeyC"));
   const turn = settings.turn * dt;
   if (!frozen) {
+    if (!looked && (k("ArrowRight") || k("ArrowLeft") || k("ArrowUp") || k("ArrowDown")))
+      looked = true, updateLookHint();
     busAdd(0, (k("ArrowRight") - k("ArrowLeft")) * turn * 1e6);
     busAdd(1, (k("ArrowDown") - k("ArrowUp")) * turn * 0.7 * 1e6);
   }
@@ -2001,7 +2111,10 @@ function pump(t) {
       local[i] = Atomics.exchange(bus, i, i >= 3 && i <= 5 ? bus[i] : 0);
     worker.postMessage({ t: "input", v: local });
   }
-  $("watch").hidden = !(keys.has("KeyQ") || (gp?.buttons[12]?.pressed ?? false));
+  const watching = keys.has("KeyQ") || (gp?.buttons[12]?.pressed ?? false);
+  if (watching && $("watch").hidden)
+    call("coach_note", "watch");
+  $("watch").hidden = !watching;
   updateAudio();
 }
 requestAnimationFrame(pump);
@@ -2049,11 +2162,14 @@ function toast(msg) {
 }
 function drawHud() {
   $("prompt").textContent = hud.prompt;
-  $("spray").textContent = hud.spraying ? `${hud.spraying[0]}: ${hud.spraying[1].toFixed(0)}% clean` : "";
+  const left = hud.spray_left?.length ? ` · still here: ${hud.spray_left.join(", ")}` : "";
+  $("spray").textContent = [hud.spraying ? `${hud.spraying[0]}: ${hud.spraying[1].toFixed(0)}% clean${left}` : "", hud.dwell ?? ""].filter(Boolean).join(`
+`);
+  drawCoach(hud.coach);
   $("inspect").hidden = !hud.inspect;
   $("inspect").textContent = hud.inspect;
   const tools = {
-    1: `${hud.unit} · ${hud.attach} · ${hud.nozzle} tip${hud.chem !== "-" ? ` · ${hud.chem}` : ""} · hose ${hud.hose.toFixed(0)}/25 m${hud.kinked ? " · KINKED" : ""}${hud.gas ? ` · fuel ${(hud.fuel * 100).toFixed(0)}%` : ""}`,
+    1: `${hud.unit} · ${hud.attach} · ${hud.nozzle} tip${hud.chem !== "-" ? hud.nozzle.includes("soap") ? ` · spraying ${hud.chem}` : ` · ${hud.chem} loaded (black tip sprays it)` : ""} · hose ${hud.hose.toFixed(0)}/25 m${hud.kinked ? " · KINKED" : ""}${hud.gas ? ` · fuel ${(hud.fuel * 100).toFixed(0)}%` : ""}`,
     2: `Mower · deck ${hud.mow_h} mm · battery ${(hud.battery * 100).toFixed(0)}%`
   };
   $("toolbar").textContent = (hud.tool_id === 1 ? tools[1] : hud.tool_status || hud.tool) + (hud.owned === false ? " — not owned (Shop app)" : "") + "  ·  hold Tab: tools";
@@ -2087,17 +2203,42 @@ ${hud.season} · ${hud.sky} · ${hud.temp.toFixed(0)}°C · wind ${hud.wind.toFi
       toast(e.slice(6));
       continue;
     }
-    if (e.startsWith("FIND:")) {
-      $("revealtxt").textContent = e.slice(5);
-      $("reveal").hidden = false;
-      revealOpen = true;
-      unlock();
-    } else
+    if (e.startsWith("FIND:"))
+      findQueue.push(e.slice(5));
+    else
       toast(e);
   }
+  if (findQueue.length && !revealOpen && !hud.busy && !phoneOpen)
+    showFind(findQueue.shift());
   if (hud.briefing) {
     phone.show("Chores");
   }
+}
+var coachKey = "";
+function drawCoach(c) {
+  const el = $("coach");
+  const key = c ? c.key : "";
+  if (key === coachKey)
+    return;
+  coachKey = key;
+  if (!c) {
+    el.classList.add("off");
+    return void setTimeout(() => coachKey || (el.hidden = true), 400);
+  }
+  const title = esc3(c.title) + (/[.!?]$/.test(c.title) ? "" : ".");
+  const body = esc3(c.body).replace(/\[([^\]]+)\]/g, "<kbd>$1</kbd>").replace(/\((<kbd>[^<]*<\/kbd>)\)/g, '<span class="nw">($1)</span>');
+  el.innerHTML = `<b>${title}</b> ${body}${c.step ? `<div class="cf">${c.step} / ${c.steps} · skip: Esc › Settings › Gameplay</div>` : ""}`;
+  el.hidden = false;
+  el.classList.remove("in", "off");
+  el.offsetWidth;
+  el.classList.add("in");
+}
+var findQueue = [];
+function showFind(txt) {
+  $("revealtxt").textContent = txt;
+  $("reveal").hidden = false;
+  revealOpen = true;
+  unlock();
 }
 function dismissReveal() {
   $("reveal").hidden = true;

@@ -68,7 +68,7 @@ const busOr = (i: number, v: number) => Atomics.or(bus, i, v);
 
 let hud: any = {};
 let playing = false, paused = false, phoneOpen = false, revealOpen = false, booted = false, modalOpen = false, camOn = false;
-let pendingSetup: { dog: string; preset: number } | null = null;
+let pendingSetup: { dog: string; preset: number; guided: boolean } | null = null;
 let cpuMs = 0, frameMs = 16, engine = "";
 let dtLog: number[] = [];
 let photoWaiter: ((b: Blob) => void) | null = null;
@@ -292,11 +292,17 @@ $("cpback").onclick = () => (cpBack === "pause" ? openPause() : titleScreen());
 
 const form = $<HTMLFormElement>("ngform");
 let geo: { lat: number; lon: number } | null = null;
-form.addEventListener("change", () => {
+function syncForm() {
   const set = (form.elements.namedItem("mode") as RadioNodeList).value === "1";
   $("realopts").hidden = set;
   $("setopts").hidden = !set;
-});
+  // Realistic mode starts at the real time of day: offer the morning when it's dark now
+  const h = new Date().getHours();
+  $("arrive").hidden = set || (h >= 7 && h < 18);
+  $("arrivenow").textContent = `It's ${new Date().toTimeString().slice(0, 5)} and dark out`;
+}
+form.addEventListener("change", syncForm);
+syncForm();
 $<HTMLInputElement>("date").valueAsDate = new Date();
 $("ngback").onclick = () => titleScreen();
 $("geo").onclick = () =>
@@ -329,12 +335,15 @@ form.onsubmit = async (e) => {
         return void ($("ngerr").textContent = "Could not reach the weather service. Try Set mode offline.");
       }
     }
-    opts = { seed, mode, preset: Math.abs(loc.lat) < 30 ? 4 : 0, lat: loc.lat, lon: loc.lon, city: name, start_min: localMinutes(Date.now()) };
+    // arriving in the dark is the player's call: now, or the next morning at 08:00
+    let start = localMinutes(Date.now());
+    if (!$("arrive").hidden && (form.elements.namedItem("arrive") as RadioNodeList).value === "1") start = Math.floor(start / 1440) * 1440 + (start % 1440 >= 8 * 60 ? 1440 : 0) + 8 * 60;
+    opts = { seed, mode, preset: Math.abs(loc.lat) < 30 ? 4 : 0, lat: loc.lat, lon: loc.lon, city: name, start_min: start };
   } else {
     const d = $<HTMLInputElement>("date").valueAsDate || new Date();
     opts = { seed, mode, preset: +$<HTMLSelectElement>("preset").value, lat: null, lon: null, city: "", start_min: d.getTime() / 60000 };
   }
-  pendingSetup = { dog: $<HTMLInputElement>("dogname").value.trim() || "Biscuit", preset: +(form.elements.namedItem("difficulty") as RadioNodeList).value };
+  pendingSetup = { dog: $<HTMLInputElement>("dogname").value.trim() || "Biscuit", preset: +(form.elements.namedItem("difficulty") as RadioNodeList).value, guided: (form.elements.namedItem("tutorial") as RadioNodeList).value === "0" };
   for (const c of await listCheckpoints()) await removeFile(c.name), await removeFile(thumbOf(c.name)); // one game: a new homestead starts a fresh checkpoint history
   await removeFile(THUMB);
   startGame(null, JSON.stringify(opts), 0);
@@ -367,6 +376,7 @@ function enterGame() {
     pendingSetup = null;
     call("adopt_dog", s.dog);
     call("set_rules", s.preset, true, true, true, true, false);
+    call("coach_start", s.guided);
   }
   show(null);
   $("hud").hidden = false;
@@ -384,7 +394,7 @@ const TIPS = [
 ];
 
 // ---------- pointer lock, pause ----------
-let unlockingOnPurpose = false, lockFailed = false;
+let unlockingOnPurpose = false, lockFailed = false, looked = false; // looked: the drag/arrow hint has done its job
 function lock() {
   if (!playing || paused || phoneOpen || revealOpen) return;
   const p = canvas.requestPointerLock({ unadjustedMovement: true } as any) as any;
@@ -406,7 +416,7 @@ document.addEventListener("pointerlockchange", () => {
 document.addEventListener("pointerlockerror", () => ((lockFailed = true), updateLookHint()));
 function updateLookHint() {
   const locked = document.pointerLockElement === canvas;
-  $("lookhint").hidden = !playing || paused || phoneOpen || revealOpen || locked;
+  $("lookhint").hidden = !playing || paused || phoneOpen || revealOpen || locked || (lockFailed && looked);
   $("lookhint").textContent = lockFailed ? "Drag with the mouse (or use the arrow keys) to look around · Esc pauses" : "Click to look around · then move the mouse to turn · Esc pauses";
 }
 canvas.addEventListener("click", () => lock());
@@ -659,6 +669,10 @@ const SETTINGS: Sec[] = [
             { label: "Keep time running", desc: "The lot carries on living while the game is closed.", bool: [() => p.keep_running, (v: boolean) => ((p.keep_running = v), call("set_clock", p.clock, v))] } as Opt,
           ]
         : [{ label: "Clock", desc: "Realistic mode follows real time and real weather: the clock runs at 1.5× and keeps going while you are away.", info: "<b>1.5× · always on</b>" } as Opt]),
+      "Tutorial",
+      { label: "Tips", desc: "A short card the first time you meet a new tool, surface, kind of grime or weather. The full handbook is always in Phone › Guide.", bool: [() => p.tutorial.on, (v) => ((p.tutorial.on = v), call("coach_set", v))], redraw: true },
+      ...(p.tutorial.guided ? [{ label: "Guided first day", desc: `You're on step ${p.tutorial.guided} of 8. Skipping keeps the tips.`, act: [() => "Skip", () => ((p.tutorial.guided = 0), call("coach_skip"))], redraw: true } as Opt] : []),
+      { label: "Show tips again", desc: "Forget which tips you've seen, so each shows again the next time it applies.", act: [() => "Reset", () => call("coach_reset")] },
     ];
   } },
   { name: "Graphics", rows: async () => [
@@ -842,6 +856,7 @@ addEventListener("mousemove", (e) => {
   if (!playing || paused || phoneOpen) return;
   const locked = document.pointerLockElement === canvas;
   if (panels.isWheel()) return panels.wheelMove(e.movementX, e.movementY);
+  if (dragging && !looked) (looked = true), updateLookHint();
   if (locked || dragging) {
     busAdd(0, e.movementX * settings.sens * 1e6 * (camOn ? Math.min(1, panels.cam.fov / 50) : 1));
     busAdd(1, e.movementY * settings.sens * 1e6 * (settings.invert ? -1 : 1));
@@ -900,6 +915,7 @@ function pump(t: number) {
   // arrow keys turn and look up/down (works without mouse capture)
   const turn = settings.turn * dt;
   if (!frozen) {
+    if (!looked && (k("ArrowRight") || k("ArrowLeft") || k("ArrowUp") || k("ArrowDown"))) (looked = true), updateLookHint();
     busAdd(0, (k("ArrowRight") - k("ArrowLeft")) * turn * 1e6);
     busAdd(1, (k("ArrowDown") - k("ArrowUp")) * turn * 0.7 * 1e6);
   }
@@ -935,7 +951,9 @@ function pump(t: number) {
     for (let i = 0; i < 8; i++) local[i] = Atomics.exchange(bus, i, i >= 3 && i <= 5 ? bus[i] : 0);
     worker.postMessage({ t: "input", v: local });
   }
-  $("watch").hidden = !(keys.has("KeyQ") || (gp?.buttons[12]?.pressed ?? false));
+  const watching = keys.has("KeyQ") || (gp?.buttons[12]?.pressed ?? false);
+  if (watching && $("watch").hidden) call("coach_note", "watch");
+  $("watch").hidden = !watching;
   updateAudio();
 }
 requestAnimationFrame(pump);
@@ -983,11 +1001,14 @@ function toast(msg: string) {
 }
 function drawHud() {
   $("prompt").textContent = hud.prompt;
-  $("spray").textContent = hud.spraying ? `${hud.spraying[0]}: ${hud.spraying[1].toFixed(0)}% clean` : "";
+  // "% clean" counts a patch only once every kind of grime is gone, so say what's still there under the jet
+  const left = hud.spray_left?.length ? ` · still here: ${hud.spray_left.join(", ")}` : "";
+  $("spray").textContent = [hud.spraying ? `${hud.spraying[0]}: ${hud.spraying[1].toFixed(0)}% clean${left}` : "", hud.dwell ?? ""].filter(Boolean).join("\n");
+  drawCoach(hud.coach);
   $("inspect").hidden = !hud.inspect;
   $("inspect").textContent = hud.inspect;
   const tools: Record<number, string> = {
-    1: `${hud.unit} · ${hud.attach} · ${hud.nozzle} tip${hud.chem !== "-" ? ` · ${hud.chem}` : ""} · hose ${hud.hose.toFixed(0)}/25 m${hud.kinked ? " · KINKED" : ""}${hud.gas ? ` · fuel ${(hud.fuel * 100).toFixed(0)}%` : ""}`,
+    1: `${hud.unit} · ${hud.attach} · ${hud.nozzle} tip${hud.chem !== "-" ? (hud.nozzle.includes("soap") ? ` · spraying ${hud.chem}` : ` · ${hud.chem} loaded (black tip sprays it)`) : ""} · hose ${hud.hose.toFixed(0)}/25 m${hud.kinked ? " · KINKED" : ""}${hud.gas ? ` · fuel ${(hud.fuel * 100).toFixed(0)}%` : ""}`,
     2: `Mower · deck ${hud.mow_h} mm · battery ${(hud.battery * 100).toFixed(0)}%`,
   };
   $("toolbar").textContent = (hud.tool_id === 1 ? tools[1] : hud.tool_status || hud.tool) + (hud.owned === false ? " — not owned (Shop app)" : "") + "  ·  hold Tab: tools";
@@ -1006,16 +1027,41 @@ function drawHud() {
     if (e === "UI:fridge") { openFridge(); continue; }
     if (e === "JOLT") { jolt(); continue; }
     if (e.startsWith("TOAST:")) { toast(e.slice(6)); continue; }
-    if (e.startsWith("FIND:")) {
-      $("revealtxt").textContent = e.slice(5);
-      $("reveal").hidden = false;
-      revealOpen = true;
-      unlock();
-    } else toast(e);
+    if (e.startsWith("FIND:")) findQueue.push(e.slice(5));
+    else toast(e);
   }
+  if (findQueue.length && !revealOpen && !hud.busy && !phoneOpen) showFind(findQueue.shift()!);
   if (hud.briefing) {
     phone.show("Chores"); // morning briefing: today's list
   }
+}
+// ---------- coach: the tutorial card (src/coach.rs decides what to show) ----------
+let coachKey = "";
+function drawCoach(c: any) {
+  const el = $("coach");
+  const key = c ? c.key : "";
+  if (key === coachKey) return;
+  coachKey = key;
+  if (!c) {
+    el.classList.add("off"); // fade, then hide (unless a new card came in meanwhile)
+    return void setTimeout(() => coachKey || (el.hidden = true), 400);
+  }
+  // the title reads as the bold lead-in of the text, the way a game's help box does
+  const title = esc(c.title) + (/[.!?]$/.test(c.title) ? "" : ".");
+  const body = esc(c.body).replace(/\[([^\]]+)\]/g, "<kbd>$1</kbd>").replace(/\((<kbd>[^<]*<\/kbd>)\)/g, '<span class="nw">($1)</span>');
+  el.innerHTML = `<b>${title}</b> ${body}${c.step ? `<div class="cf">${c.step} / ${c.steps} · skip: Esc › Settings › Gameplay</div>` : ""}`;
+  el.hidden = false;
+  el.classList.remove("in", "off");
+  void el.offsetWidth;
+  el.classList.add("in");
+}
+// story finds wait until you put the tool down: a modal mid-spray is a surprise, not a reward
+const findQueue: string[] = [];
+function showFind(txt: string) {
+  $("revealtxt").textContent = txt;
+  $("reveal").hidden = false;
+  revealOpen = true;
+  unlock();
 }
 function dismissReveal() {
   $("reveal").hidden = true;

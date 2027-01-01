@@ -52,6 +52,12 @@ const CSS = `
 #phone .vh button { background: none; border: 0; color: #0a84ff; font: 17px system-ui; padding: 2px 4px; cursor: pointer; }
 #phone .vh h2 { margin: 0; font-size: 26px; font-weight: 700; flex: 1; }
 #phone .vb { flex: 1; overflow-y: auto; overflow-x: hidden; padding: 0 14px 44px; }
+#phone .gt { width: 100%; border-collapse: collapse; font-size: 13px; line-height: 1.35; margin-top: 8px; }
+#phone .gt td { padding: 6px 6px 6px 0; border-top: 1px solid #eee; vertical-align: top; }
+#phone .gt td:first-child { width: 30%; }
+#phone details.pc summary { cursor: pointer; list-style: none; }
+#phone details.pc summary::after { content: "›"; float: right; color: #c7c7cc; transition: transform .2s; }
+#phone details.pc[open] summary::after { transform: rotate(90deg); }
 #phone .pc { background: #fff; border-radius: 14px; padding: 12px 14px; margin-bottom: 12px; box-shadow: 0 1px 2px #0001; }
 #phone .view.dark .pc { background: #1c1c1e; }
 #phone .muted { color: #8e8e93; font-size: 12px; }
@@ -108,7 +114,89 @@ const APPS = [
   { id: "Lawn", ico: "🌱", bg: "linear-gradient(135deg,#34c759,#0a6b2b)" },
   { id: "Dog", ico: "🐕", bg: "linear-gradient(135deg,#d6a36e,#8a5a2b)" },
   { id: "Radio", ico: "📻", bg: "linear-gradient(135deg,#5e5ce6,#2c2a9e)" },
+  { id: "Guide", ico: "📖", bg: "linear-gradient(135deg,#f4a259,#c8553d)" },
 ] as const;
+
+// The handbook: what the coach cards (src/coach.rs) say once, kept here for good. Numbers match wash.rs for the
+// electric washer; the gas and hot-water units hit harder, so stand about half as far again back.
+const row = (...c: string[]) => `<tr>${c.map((x, i) => (i ? `<td>${x}</td>` : `<td><b>${x}</b></td>`)).join("")}</tr>`;
+const GUIDE: [string, string][] = [
+  ["Start here", `<table class="gt">
+    ${row("Move", "W A S D · Shift hurry · C crouch")}${row("Look", "click the view, then the mouse (or drag, or arrow keys)")}
+    ${row("Use", "left mouse or Space")}${row("Adjust", "mouse wheel: tip, deck height, mode")}
+    ${row("Tools", "hold Tab, or keys 1–9 and 0; H puts them away")}${row("Interact", "E: pick up, unpack, drain, weed, harvest")}
+    ${row("Inspect", "hold F on anything: grime, grass, damage")}${row("Phone", "P · watch: hold Q")}</table>
+    <p class="muted">Walk the lot and inspect things: jobs you spot go on Chores and tick themselves off when they're done. Sleep at the front door (Clock app).</p>`],
+  ["Washing: what to use where", `<table class="gt">
+    ${row("Driveway<br><span class=muted>concrete</span>", "Surface cleaner (R) for the open area; wand + yellow 15° for edges. Detergent for algae and oil, Degreaser on the oil patch, Efflorescence cleaner on white bloom. Seal when done. Red 0°: no closer than 50 cm.")}
+    ${row("Patio<br><span class=muted>stone</span>", "Surface cleaner + Detergent. Shady, so algae regrows: Biocide and leave it 2–5 days. Red 0°: no closer than 55 cm.")}
+    ${row("Car<br><span class=muted>paint</span>", "Wand, white 40° tip from 60 cm+ (green from 90 cm). Detergent first, rinse roof down. Never red or yellow. No surface cleaner.")}
+    ${row("Fence, shed<br><span class=muted>softwood</span>", "White 40° from 30 cm or green from 60 cm. Detergent, or Biocide for algae. Hard jets fur the grain.")}
+    ${row("Teak table", "White tip, or green from 50 cm. Detergent lifts the grey.")}
+    ${row("Gutters", "Extension lance (R), aim up along the roof edge.")}</table>`],
+  ["Grime: what it is, what shifts it", `<table class="gt">
+    ${row("Dirt", "grey film", "Any tip. Comes straight off.")}
+    ${row("Algae", "green, in shade", "Needs real pressure: Detergent first (3 min), a narrower tip close up, the surface cleaner or hot water. Biocide kills it over days.")}
+    ${row("Oil", "dark patch", "Degreaser (2 min) or Detergent, then rinse. Hot water melts it.")}
+    ${row("Mineral", "white bloom", "Only Efflorescence cleaner, then a hard rinse. Pressure alone never moves it.")}</table>
+    <p class="muted">"% clean" counts a patch only when all four are gone. Hold F to see which are left.</p>`],
+  ["Tips (nozzles)", `<table class="gt">
+    ${row("🔴 0°", "Pencil jet, full pressure. Stubborn spots on concrete only.")}
+    ${row("🟡 15°", "Strong and narrow. Concrete and stone edges.")}
+    ${row("🟢 25°", "The all-rounder for hard floors and walls.")}
+    ${row("⚪ 40°", "Gentle and wide. Paint, wood, glass, rinsing.")}
+    ${row("⚫ Soap", "Low pressure: puts on the chemical chosen with G. Doesn't clean.")}
+    ${row("🟠 Turbo", "A spun 0° jet: fast on concrete, leaves swirls if you linger.")}</table>
+    <p class="muted">Closer is stronger: halve the distance and the jet hits about four times harder. Too close and it etches, furs or strips; the prompt warns you.</p>`],
+  ["Chemicals", `<table class="gt">
+    ${row("How", "G picks it → wheel to the black soap tip → coat → wait for the timer → back to a cleaning tip → rinse.")}
+    ${row("Detergent", "Algae, oil, general grime. Ready in ~3 min. Rinse within ~8 min (4 in heat) or it dries to a white residue.")}
+    ${row("Degreaser", "Oil. Ready in ~2 min. Same rinse window.")}
+    ${row("Efflorescence cleaner", "White mineral bloom. Ready in ~3 min, then rinse hard (surface cleaner, or yellow up close) within 20 min or the acid etches.")}
+    ${row("Biocide", "Kills algae at the root over 2–5 days. No rinse: rain does it.")}
+    ${row("Sealer", "On a clean, dry surface. Grime builds 4× slower for four months.")}</table>`],
+  ["Washer kit", `<table class="gt">
+    ${row("Wand", "The standard lance. The jet lands where you look.")}
+    ${row("Surface cleaner", "Hood with spinning jets: fast, even, floors only.")}
+    ${row("Extension lance", "Reaches high (gutters). Sways.")}
+    ${row("Units", "V at the garage: electric 1,800 PSI, gas 3,100 PSI, hot-water. E at the garage drains the pump before frost.")}
+    ${row("Hose", "25 m from the tap by the garage. A kink cuts the pressure.")}</table>`],
+  ["Lawn", `<table class="gt">
+    ${row("Mowing", "Never more than a third off at once: lower the deck in stages. Not when it's wet, frosty or below 5 °C.")}
+    ${row("Bag or mulch", "G: bag the clippings for compost, or mulch them to feed the lawn.")}
+    ${row("Sick patches", "One cause each: buried rubble, a leak, compaction, hunger, grubs, the dog. The Lawn app says what to test; the soil kit tests; the spade digs it out; reseed.")}
+    ${row("Buried things", "Show in dry spells as brown patches, or where the dog paws. Probe (soil kit) → spade on the spot → E lifts it out → wheel to backfill → spreader, Grass seed. Finds go to Memories; show Ruth (west fence).")}
+    ${row("Feeding", "Soil strips or the lab first. Low N: fertiliser. Acid: lime. Alkaline: sulfur. Spreader, straight overlapping lines.")}
+    ${row("Care", "Aerate compacted ground, scarify thatch and moss, top-dress to level. Spring and autumn.")}
+    ${row("Leaves", "Rake or blow, bag, compost. Left lying, they smother the grass.")}</table>`],
+  ["Garden", `<table class="gt">
+    ${row("Reading a bed", "Hold F on it: soil moisture, weeds, and the crop you're looking at (stage, health, pests).")}
+    ${row("Watering", "Hose (7), aim at the bed. Under 25% is dry. Water at dawn. The greenhouse benches never get rain.")}
+    ${row("Planting", "Seeds tool in a bed or on the greenhouse benches, a hand's width apart. Shop › Seeds lists each crop's months. Tender crops die in frost: greenhouse.")}
+    ${row("Pests", "Slugs, aphids, caterpillars: empty hands, E on the plant (slug pellets clear a bed). Birds: Net. Rabbits: Fence (Garden app).")}
+    ${row("Weeding", "Empty hands (H), face the bed, E. Mulch keeps weeds down.")}
+    ${row("Greenhouse", "Vents open on warm days (E at the door), heater on frosty nights (Garden app).")}
+    ${row("Compost", "Two parts browns (leaves) to one green (clippings). Turn it with E at the bays.")}
+    ${row("Harvest", "E on a ripe plant. Sell at the roadside stand or cook.")}</table>`],
+  ["Weather and seasons", `<table class="gt">
+    ${row("Frost", "Drain the washer pump (washer out, E at the garage) or it cracks. Greenhouse heater on. Don't mow.")}
+    ${row("Snow", "Shovel the front path and driveway, then grit. Two days snowed in and the council writes.")}
+    ${row("Rain", "No washing (chemicals rinse off) or mowing (wet grass tears). Biocide likes it. Workbench day.")}
+    ${row("Heatwave", "Water at dawn, raise the deck, wash early (detergent dries fast).")}
+    ${row("Drought", "After three dry weeks: a hosepipe ban. No hose or washer until it rains.")}
+    ${row("Storm", "Debris on the lawn (E to carry it to the compost), blocked gutters, cracked panes.")}
+    ${row("Hurricane", "About two days without power: electric tools dead. Fallen trees need a chainsaw.")}
+    ${row("Hail", "Cracks greenhouse panes. Replacements in the Shop.")}
+    ${row("Winter", "Below 5 °C grass doesn't grow: leave the mower be.")}
+    ${row("Night", "Hard to see grime. Sleep at the front door.")}</table>`],
+  ["Around the lot", `<table class="gt">
+    ${row("Workbench", "Behind the garage. Worn parts cause symptoms: clean, replace, sharpen, top up, adjust. A cracked pump is replaced here.")}
+    ${row("Engines", "Petrol goes stale in a month: Fresh fuel or stabiliser. Winterise in November.")}
+    ${row("Lights", "Ladder and an LED bulb; switch the outdoor circuit OFF at the panel under the carport first.")}
+    ${row("Shop", "Orders arrive next morning as boxes on the driveway: E to unpack.")}
+    ${row("Curb appeal", "How the neighbours see it from the road. Let it slide and the council writes, then fines.")}
+    ${row("Sleep", "Front door, then Clock › Go to bed. The lot keeps living: grass grows, rain falls.")}</table>`],
+];
 type App = (typeof APPS)[number]["id"] | "Home";
 const DOCK: App[] = ["Chores", "Shop", "Mail", "Camera"];
 
@@ -189,7 +277,7 @@ export function makePhone(d: Deps) {
         <div class="clockw"><span>${esc(data.dow)} ${esc(data.date.split(",")[0])}</span><b>${esc(data.time)}</b></div>
         <div class="widgets">
           <div class="wdg" data-app="Weather"><div class="muted" style="color:#fffc">${esc(data.place)}</div><div class="big">${wxIcon(data.now)} ${Math.round(data.now.t)}°</div><div>${wxText(data.now)}</div></div>
-          <div class="wdg" data-app="Chores"><div class="muted" style="color:#fffc">Chores</div><div class="big">${g.length ? `${done}/${g.length}` : "✓"}</div><div>${g.length && done === g.length ? "All done 🎉" : g.length ? "jobs done today" : "Nothing known yet"}</div></div>
+          <div class="wdg" data-app="Chores"><div class="muted" style="color:#fffc">Chores</div><div class="big">${g.length ? `${done}/${g.length}` : "✓"}</div><div>${g.length && done === g.length ? (data.curb >= 70 ? "All done 🎉" : "Look around (F)") : g.length ? "jobs done today" : "Nothing known yet"}</div></div>
         </div>
         <div class="grid">${APPS.filter((a) => !DOCK.includes(a.id)).map((a) => icon(a.id)).join("")}</div>
         <div class="dock">${DOCK.map(icon).join("")}</div></div>`;
@@ -220,7 +308,8 @@ export function makePhone(d: Deps) {
         list.map((c) => `<div class="row ${c.done ? "done" : ""}"><button class="chk ${c.done ? "on" : ""} ${c.custom ? "man" : ""}" ${c.custom ? `data-tog="${c.i}"` : 'title="Ticks itself off when the job is done"'} aria-label="${c.done ? "done" : "to do"}">${c.done ? "✓" : ""}</button>
           <span class="txt" style="flex:1">${esc(c.text)}</span>${c.done ? `<span class="muted">${esc(c.done)}</span>` : ""}${c.custom || c.done ? `<button class="chk" data-del="${c.i}" title="Remove" style="border:0;color:#c7c7cc">✕</button>` : ""}</div>`).join("");
       return view("Chores", `
-        ${all ? `<div class="pc" style="background:linear-gradient(135deg,#34c759,#30b0c7);color:#fff"><b style="font-size:18px">All done for today 🎉</b><div>The neighbours rate the place ${Math.round(p.curb)}/100.</div></div>` : ""}
+        ${all && p.curb >= 70 ? `<div class="pc" style="background:linear-gradient(135deg,#34c759,#30b0c7);color:#fff"><b style="font-size:18px">All done for today 🎉</b><div>The neighbours rate the place ${Math.round(p.curb)}/100.</div></div>` : ""}
+        ${all && p.curb < 70 ? `<div class="pc" style="background:#eef6ff"><b>Nothing else on the list yet</b><div class="muted">The neighbours only rate the place ${Math.round(p.curb)}/100. Walk the lot and hold F on things to find the jobs.</div></div>` : ""}
         <div class="pc" style="display:flex;align-items:center;gap:14px">${ring(p.curb)}<div><b>Curb appeal</b><div class="muted">How the neighbours see the place. Worst: ${p.items.slice(0, 3).map((x: [string, number]) => esc(x[0].toLowerCase())).join(", ")}</div></div></div>
         <div class="pc"><b>Today</b> <span class="muted">· ${done} of ${g.length} done</span><div class="prog"><i style="width:${g.length ? (100 * done) / g.length : 0}%"></i></div>
           ${g.length ? rows(g) : `<p class="muted">Walk the lot and inspect things (F) — jobs you spot land here and tick themselves off when they're done.</p>`}</div>
@@ -315,6 +404,7 @@ export function makePhone(d: Deps) {
         <div class="pc">Fed${bar(dg.hunger, false)}Water${bar(dg.thirst, false)}Energy${bar(dg.energy, true)}Bond${bar(dg.bond, true)}Clean${bar(dg.dirt, false)}</div>
         <div class="pc"><button class="btn" data-ball>Throw the ball (B)</button> <button class="btn" data-rename="${esc(dg.name)}">Rename</button><div class="muted" style="margin-top:6px">Bowls are by the back door (E). Bath: the hose on its gentle setting. A gravel potty area (Build) stops the yellow spots. If ${esc(dg.name)} paws at the lawn, something may be buried there.</div></div>`);
     }
+    if (a === "Guide") return view("Guide", `<p class="muted" style="margin:0 4px 10px">Everything the tips told you, in one place.</p>` + GUIDE.map(([t, h]) => `<details class="pc"><summary><b>${t}</b></summary>${h}</details>`).join(""));
     if (a === "Radio") {
       const [on, ch] = p.life.radio;
       const CH = ["Rock 98", "Country Gold", "Classic Hits", "Chill FM", "SportsTalk 1210"];
@@ -434,6 +524,7 @@ export function makePhone(d: Deps) {
     app = a;
     mailOpen = null;
     photoView = null;
+    d.call("coach_note", a);
     render();
   }
   /** Back: inside an app → its list → home → close. Returns false once the phone is closed. */

@@ -9,6 +9,7 @@ const CSS = `
 #wheel .seg { transition: transform .1s ease-out; }
 #wheel .seg text { font-size: 30px; text-anchor: middle; dominant-baseline: central; }
 #wheel .seg.no text { opacity: .35; }
+#wheel .seg text.nm { font: 600 10.5px system-ui; fill: #fff; letter-spacing: .02em; }
 #wheel .seg.sel path { fill: url(#wsel); stroke: #fffc; stroke-width: 2; }
 #wheel .hole { fill: #0000001f; stroke: #ffffff40; stroke-width: 1.2; }
 #wheel .mid { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); width: 190px; text-align: center; color: #fff; text-shadow: 0 1px 3px #000a; }
@@ -28,6 +29,8 @@ const CSS = `
 
 type Deps = { call: (fn: string, ...a: any[]) => Promise<any>; hud: () => any };
 
+// names under the icons: an emoji alone doesn't say which tool it is
+const SHORT = ["Hands", "Washer", "Mower", "Shovel", "Spreader", "Rake", "Hose", "Trimmer", "Blower", "Soil kit", "Spade", "Lawn care", "Seeds", "Hedge", "Saw"];
 export function makePanels(d: Deps) {
   const st = document.createElement("style");
   st.textContent = CSS;
@@ -50,7 +53,8 @@ export function makePanels(d: Deps) {
       const a = i * step - Math.PI / 2, a0 = a - step / 2 + gap, a1 = a + step / 2 - gap;
       return `<g class="seg ${t[1] ? "" : "no"}" style="--dx:${(Math.cos(a) * 12).toFixed(1)}px;--dy:${(Math.sin(a) * 12).toFixed(1)}px">
         <path d="M${pt(R1, a0)}A${R1},${R1} 0 0 1 ${pt(R1, a1)}L${pt(R0, a1)}A${R0},${R0} 0 0 0 ${pt(R0, a0)}Z"/>
-        <text transform="translate(${pt((R0 + R1) / 2, a)})">${ICONS[i] ?? "•"}</text></g>`;
+        <text transform="translate(${pt((R0 + R1) / 2 + 8, a)}) translate(0 -8)">${ICONS[i] ?? "•"}</text>
+        <text class="nm" transform="translate(${pt((R0 + R1) / 2 + 8, a)}) translate(0 19)">${SHORT[i] ?? ""}</text></g>`;
     }).join("")}</svg><div class="mid" id="wheelmid"></div></div>`;
     wheel.hidden = false;
     wheelOpen = true;

@@ -439,28 +439,28 @@ impl Weather {
         let hod = (now_min / 60.0).rem_euclid(24.0);
         if let Some((d, _)) = next.iter().take(2).find(|(_, s)| s.0 < 0.0) {
             if *d == 0 || hod >= 17.0 {
-                w.push(format!("Frost {}: fleece tender plants, drain outdoor taps", if *d == 0 { "tonight" } else { "tomorrow night" }));
+                w.push(format!("Frost {}: drain the washer pump (E at the garage), heat the greenhouse", if *d == 0 { "tonight" } else { "tomorrow night" }));
             }
         }
         if let Some((d, s)) = next.iter().take(2).find(|(_, s)| s.2 > 40.0) {
-            w.push(format!("Heavy rain {} ({:.0} mm): expect waterlogging", when(*d), s.2));
+            w.push(format!("Heavy rain {} ({:.0} mm): no mowing or washing, expect waterlogging", when(*d), s.2));
         }
         let hurricane = (0..4).find(|d| self.day_hours(today + d).is_some_and(|h| h.iter().any(|x| x.wind >= 119.0)));
         if let Some(d) = hurricane {
-            w.push(format!("Hurricane {} {}: board up, tie down, fuel the generator", if d >= 2 { "watch" } else { "WARNING" }, when(d)));
+            w.push(format!("Hurricane {} {}: expect a power cut, debris and broken glass", if d >= 2 { "watch" } else { "WARNING" }, when(d)));
         } else if let Some((d, s)) = next.iter().take(2).find(|(_, s)| s.3 > 70.0) {
-            w.push(format!("Storm warning {}: gusts {:.0} km/h, secure loose items", when(*d), s.3));
+            w.push(format!("Storm warning {}: gusts {:.0} km/h, expect debris and blocked gutters", when(*d), s.3));
         }
         if let Some((d, s)) = next.iter().take(2).find(|(_, s)| s.4 > 0.5) {
             let blizzard = self.day_hours(today + d).is_some_and(|h| h.iter().any(|x| x.snowing() && x.gust > 56.0));
-            w.push(format!("{} {} (~{:.0} cm)", if blizzard { "Blizzard" } else { "Snow" }, when(*d), s.4));
+            w.push(format!("{} {} (~{:.0} cm): shovel the path, then grit it", if blizzard { "Blizzard" } else { "Snow" }, when(*d), s.4));
         }
         if next.windows(3).take(3).any(|x| x.iter().all(|(_, s)| s.1 > heat)) {
             w.push("Heatwave ahead: water at dawn, raise the mower, wash in the morning".into());
         }
         let now_i = (now_min / 60.0 - self.start_hour as f64).max(0.0) as usize;
         if (0..2).any(|k| now_i + k < self.hours.len() && self.get(now_i + k).hail()) {
-            w.push("Hail within the hour: cover crops, move the car into the garage".into());
+            w.push("Hail within the hour: greenhouse panes may crack".into());
         }
         if dry_days >= 21.0 {
             w.push(format!("Drought: {dry_days:.0} days without real rain. Hosepipe ban in force."));

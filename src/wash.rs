@@ -324,6 +324,34 @@ pub struct Jet {
     pub temp: f32,      // air temperature (detergent dries on hot concrete)
 }
 
+/// Impact pressure each grime channel needs at texel `i`, after the chemical on it (and hot water) has worked.
+pub fn thresholds(s: &Surface, i: usize, now: f32, hot: bool) -> [f32; 4] {
+    let age = now - s.chem_t[i];
+    let has = s.chem_t[i] > NO_T;
+    let ramp = |minutes: f32| if has { (age / minutes).clamp(0.0, 1.0) } else { 0.0 };
+    let mut thr = THR;
+    match s.chem_k[i] {
+        CH_DETERGENT => {
+            let e = ramp(5.0);
+            thr[1] *= 1.0 - 0.7 * e;
+            thr[2] *= 1.0 - 0.7 * e;
+        }
+        CH_DEGREASER => thr[2] *= 1.0 - 0.85 * ramp(3.0),
+        CH_BIOCIDE => thr[1] *= 1.0 - 0.9 * (((age - 2880.0) / 4320.0).clamp(0.0, 1.0) * has as u8 as f32),
+        CH_EFFLOR => thr[3] = 9.0 - 8.85 * ramp(5.0),
+        _ => {}
+    }
+    if hot {
+        thr[1] *= 0.6;
+        thr[2] *= 0.6;
+    }
+    thr
+}
+/// Texel index at (u, v) metres on a surface.
+pub fn texel(s: &Surface, u: f32, v: f32) -> usize {
+    ((v * s.density) as usize).min(s.nv - 1) * s.nu + ((u * s.density) as usize).min(s.nu - 1)
+}
+
 /// Stamp one footprint: Δgrime = -k · max(0, P - threshold) · dt, chemistry, damage above material
 /// strength, and water + loosened dirt into the runoff grid.
 pub fn stamp(s: &mut Surface, si: usize, u: f32, v: f32, j: &Jet) {
@@ -361,26 +389,9 @@ pub fn stamp(s: &mut Surface, si: usize, u: f32, v: f32, j: &Jet) {
                 s.water.depth[wi] += film * 0.3; // the soap tip runs at low flow
                 continue;
             }
-            let age = j.now - s.chem_t[i];
             let k = s.chem_k[i];
             let has = s.chem_t[i] > NO_T;
-            let ramp = |minutes: f32| if has { (age / minutes).clamp(0.0, 1.0) } else { 0.0 };
-            let mut thr = THR;
-            match k {
-                CH_DETERGENT => {
-                    let e = ramp(5.0);
-                    thr[1] *= 1.0 - 0.7 * e;
-                    thr[2] *= 1.0 - 0.7 * e;
-                }
-                CH_DEGREASER => thr[2] *= 1.0 - 0.85 * ramp(3.0),
-                CH_BIOCIDE => thr[1] *= 1.0 - 0.9 * (((age - 2880.0) / 4320.0).clamp(0.0, 1.0) * has as u8 as f32),
-                CH_EFFLOR => thr[3] = 9.0 - 8.85 * ramp(5.0),
-                _ => {}
-            }
-            if j.hot {
-                thr[1] *= 0.6;
-                thr[2] *= 0.6;
-            }
+            let thr = thresholds(s, i, j.now, j.hot);
             let mut removed = 0.0;
             for ch in 0..4 {
                 let take = (KCH[ch] * (j.p - thr[ch]).max(0.0) * j.dt).min(s.g[i][ch]);

@@ -36,6 +36,17 @@
   #lookhint span, #lookhint:not(:empty) { }
   #status { position: absolute; right: 18px; top: 14px; }
   #heat { position: absolute; inset: 0; opacity: 0; background: radial-gradient(ellipse at center, transparent 45%, #ff7a1866 100%); transition: opacity 1s; }
+  /* coach: a plain translucent panel of text, no border or header; keys as white caps */
+  #coach { position: absolute; left: 30px; top: 24vh; max-width: 430px; padding: 15px 19px 16px; background: #05080acc; border-radius: 2px; font: 400 18px/1.55 system-ui, sans-serif; color: #fff; text-shadow: none; letter-spacing: .005em; transition: opacity .4s; }
+  #coach.off { opacity: 0; }
+  #coach.in { animation: coach-in .4s ease-out; }
+  @keyframes coach-in { from { opacity: 0; } }
+  #coach b { font-weight: 700; }
+  #coach .nw { white-space: nowrap; }
+  #coach .cf { margin-top: 9px; font-size: 12.5px; color: #ffffff8c; }
+  #coach kbd { display: inline-block; min-width: 1.45em; padding: 0 .32em; margin: 0 1px; border-radius: 4px; background: #f1f1f1; color: #111; font: 700 .74em/1.6 system-ui, sans-serif; text-align: center; vertical-align: .1em; box-shadow: 0 1px 0 #0008; }
+  #lookhint kbd { display: inline-block; min-width: 1.5em; padding: 0 5px; border: 1px solid #ffffff55; border-bottom-width: 2px; border-radius: 5px; background: #ffffff14; font: 600 12px system-ui; text-align: center; color: #fff; }
+  #spray { white-space: pre-line; }
   #subs { position: absolute; bottom: 8%; width: 100%; text-align: center; font-size: 16px; color: #ffe; }
 
   /* ---------- title / loading: cinematic backdrop (in-game shots, web/assets/intro) ---------- */
@@ -240,6 +251,18 @@
       <label><input type="radio" name="difficulty" value="1" checked><b>Homeowner</b><span>Budget, reminders, then fines</span></label>
       <label><input type="radio" name="difficulty" value="2"><b>Hardcore</b><span>Tight budget, strict</span></label>
     </div>
+    <div id="arrive" hidden>
+      <label id="arrivelbl"><span id="arrivenow">It's dark out</span> · when do you arrive?</label>
+      <div class="opts" role="radiogroup" aria-labelledby="arrivelbl">
+        <label><input type="radio" name="arrive" value="1" checked><b>Tomorrow, 08:00</b><span>Start in daylight; the forecast is real</span></label>
+        <label><input type="radio" name="arrive" value="0"><b>Right now</b><span>Move in tonight, in the dark</span></label>
+      </div>
+    </div>
+    <label id="tutlbl">Tutorial</label>
+    <div class="opts" role="radiogroup" aria-labelledby="tutlbl">
+      <label><input type="radio" name="tutorial" value="0" checked><b>Guided first day</b><span>Step by step, then tips as you go</span></label>
+      <label><input type="radio" name="tutorial" value="1"><b>Tips only</b><span>Skip the walkthrough; a tip the first time you meet something new</span></label>
+    </div>
     <label for="dogname">Your golden retriever's name</label>
     <input id="dogname" placeholder="Biscuit" maxlength="20" value="Biscuit">
     <p id="ngerr" class="worst" role="alert"></p>
@@ -251,6 +274,7 @@
   <div id="cross"></div>
   <div id="spray"></div>
   <div id="toast"></div>
+  <div id="coach" hidden role="status" aria-live="polite"></div>
   <div id="prompt" role="status"></div>
   <div id="inspect" hidden></div>
   <div id="watch" hidden></div>

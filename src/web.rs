@@ -496,6 +496,8 @@ impl Game {
             "dog": w.x.life.dog.as_ref().map(|d| json!({"name": d.name, "state": crate::life::DOG_STATES[d.state as usize], "x": d.x, "z": d.z})),
             "radio": [w.x.life.radio_on as u8, w.x.life.radio_ch], "boxes": w.x.boxes.len(), "has_dog": w.x.life.dog.is_some(),
             "tools": (0..TOOLS.len()).map(|t| json!([TOOLS[t], w.tool_owned(t as u8)])).collect::<Vec<_>>(),
+            "coach": w.x.coach.card, "dwell": w.dwell_text(),
+            "spray_left": w.x.coach.spray_g.map(|g| ["dirt", "algae", "oil", "mineral"].iter().zip(g).filter(|(_, v)| *v > 0.1).map(|(n, _)| *n).collect::<Vec<_>>()),
             "camera_owned": w.x.eco.has("camera"), "fire": w.game_min < w.x.life.fire_lit_until, "riding": w.tool == T_MOWER && w.mower_def().ride,
         });
         v.to_string()
@@ -559,7 +561,7 @@ impl Game {
             "curb": score, "items": items, "time": hm(w.game_min), "dow": dow,
             "now": json!({"t": now.t, "rain": now.rain, "cloud": now.cloud, "wind": now.wind, "rh": now.rh, "snow": now.snowing(), "storm": now.code >= 95.0, "night": sun_dir(w.lat, w.game_min).y < 0.0}),
             "hourly": hourly, "alerts": w.weather.warnings(w.game_min, w.dry_days),
-            "eco": eco_j, "rules": w.x.rules, "garden": garden_j, "life": life_j, "machines": machines_j, "story": story_j, "lawn": lawn_j,
+            "eco": eco_j, "rules": w.x.rules, "tutorial": {"on": !w.x.coach.off, "guided": w.x.coach.guided, "seen": w.x.coach.seen}, "garden": garden_j, "life": life_j, "machines": machines_j, "story": story_j, "lawn": lawn_j,
             "chores": w.chores.iter().enumerate().map(|(i, c)| json!({"i": i, "text": c.text, "done": c.done.map(hm), "custom": c.custom})).collect::<Vec<_>>(), "journal": w.journal, "mode": w.mode, "clock": w.clock,
             "keep_running": w.keep_running, "log": w.log.iter().rev().take(40).collect::<Vec<_>>(),
             "mail": w.env.mail.iter().enumerate().rev().map(|(i, m)| json!({"i": i, "from": m.from, "subject": m.subject, "body": m.body, "read": m.read, "date": day_month(m.day)})).collect::<Vec<_>>(),
@@ -621,7 +623,7 @@ impl Game {
     }
     pub fn shop_catalogue(&self) -> String {
         json!({"items": crate::economy::CATALOGUE.iter().filter(|c| c.0 != "metal_detector").map(|c| json!([c.0, c.1, c.2, c.3 * self.w.x.rules.price_mult(), self.w.x.eco.count(c.0)])).collect::<Vec<_>>(),
-               "seeds": crate::garden::SPECIES.iter().enumerate().filter(|(_, s)| s.seed_price > 0.0).map(|(k, s)| json!([k, s.name, s.seed_price, format!("{:?}", s.kind)])).collect::<Vec<_>>()}).to_string()
+               "seeds": crate::garden::SPECIES.iter().enumerate().filter(|(_, s)| s.seed_price > 0.0).map(|(k, s)| json!([k, s.name, s.seed_price, format!("{:?} · sow {}{}", s.kind, sow_months(s.sow), if s.frost >= 0.0 { " · tender" } else { "" })])).collect::<Vec<_>>()}).to_string()
     }
     pub fn buy_used(&mut self, k: usize) -> String {
         let day = (self.w.game_min / 1440.0).floor() as i64;
@@ -678,6 +680,37 @@ impl Game {
             }
             _ => String::new(),
         }
+    }
+    /// Tutorial: `guided` starts the guided first day (a new game); tips stay on either way.
+    pub fn coach_start(&mut self, guided: bool) {
+        let c = &mut self.w.x.coach;
+        c.off = false;
+        c.guided = guided as u8;
+        // a tip the world earned while the lot was loading goes back in the queue: the tutorial comes first
+        if let Some(k) = c.card.take().filter(|k| k.step == 0 && guided) {
+            c.seen.retain(|s| *s != k.key);
+        }
+    }
+    /// Tips on/off (Settings). Off also ends the guided day.
+    pub fn coach_set(&mut self, on: bool) {
+        self.w.x.coach.off = !on;
+        if !on {
+            self.w.x.coach.guided = 0;
+            self.w.x.coach.card = None;
+        }
+    }
+    pub fn coach_skip(&mut self) {
+        self.w.x.coach.guided = 0;
+        self.w.x.coach.card = None;
+    }
+    /// Show every tip again from the start.
+    pub fn coach_reset(&mut self) {
+        self.w.x.coach.seen.clear();
+        self.w.x.coach.off = false;
+    }
+    /// Something only the UI sees: "Chores" (app opened), "watch" (Q held), "Guide".
+    pub fn coach_note(&mut self, what: &str) {
+        self.w.x.coach.notes.push(what.into());
     }
     pub fn adopt_dog(&mut self, name: &str) {
         let n: String = name.trim().chars().take(20).collect();
@@ -751,6 +784,11 @@ impl Game {
         }
         if let Some(b) = self.w.x.garden.beds.get_mut(bed) {
             if what == "net" { b.net = true } else { b.fence = true }
+        }
+        // the net keeps the birds off and the fence the rabbits out: what's already at the crop leaves
+        let gone = if what == "net" { 4 } else { 5 };
+        for p in self.w.x.garden.plants.iter_mut().filter(|p| p.bed as usize == bed && p.pest_kind == gone) {
+            (p.pest, p.pest_kind) = (0.0, 0);
         }
         "Done".into()
     }
@@ -932,4 +970,11 @@ impl Game {
             self.w.keep_running = keep_running;
         }
     }
+}
+
+/// A sowing window (days of the year) as months: "Apr–May".
+fn sow_months(w: (u16, u16)) -> String {
+    const M: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    let m = |d: u16| M[((d.max(1) - 1) as f32 / 30.44) as usize % 12];
+    format!("{}–{}", m(w.0), m(w.1))
 }

@@ -78,6 +78,10 @@ pub struct Ext {
     pub sitting: bool,
     pub slipped: f32,
     pub last_tool: u8,
+    pub coach: crate::coach::Coach,
+    /// The spade waits for the button to be let go after a hole is filled (holding on would start the next one).
+    #[serde(skip)]
+    pub spade_lock: bool,
 }
 
 pub const TOOL_ITEMS: [&[&str]; 15] = [
@@ -380,6 +384,7 @@ impl World {
         let ahead = self.pos.xz() + fwd.xz() * 1.0;
         let aim = self.aim_ground(eye, look, 9.0).unwrap_or(ahead);
         if !use_ {
+            self.x.spade_lock = false;
             return;
         }
         if !self.tool_owned(self.tool) {
@@ -395,7 +400,8 @@ impl World {
             T_HOSE => {
                 // a hose stream lands further the higher you aim; it waters soil, beds, plants — and bathes the dog
                 let reach = (3.0 + (self.pitch + 0.6).clamp(0.0, 1.0) * 6.0) * [1.0, 0.6, 0.35][self.x.hose_mode as usize % 3];
-                let land = self.pos.xz() + fwd.xz() * reach;
+                // looking down, it lands where you look; looking up throws it as far as it goes
+                let land = self.aim_ground(eye, look, reach).unwrap_or(self.pos.xz() + fwd.xz() * reach);
                 let r = [0.4, 1.0, 1.6][self.x.hose_mode as usize % 3];
                 let mm = 12.0 * dt; // ~12 L/min spread over the pattern
                 self.soil.water(land, r, mm / (r * r));
@@ -492,13 +498,19 @@ impl World {
                 if mode == 0 && matches!(snd, "clink" | "ring") {
                     self.events.push("JOLT".into());
                 }
+                if mode == 0 && self.soil.cause[i] != soil::C_NONE {
+                    self.x.coach.flag("probe_hit");
+                }
+                if mode == 3 {
+                    self.x.coach.flag("strip");
+                }
                 self.inspect_txt = format!("{}\n{txt}", soil::KIT[mode]);
                 self.events.push(format!("TOAST:{txt}"));
                 if !snd.is_empty() {
                     self.sound(snd);
                 }
             }
-            T_SPADE if self.x.tool_cool <= 0.0 => {
+            T_SPADE if self.x.tool_cool <= 0.0 && !self.x.spade_lock => {
                 self.x.tool_cool = 0.55;
                 self.spade(aim);
             }
@@ -618,6 +630,8 @@ impl World {
                     s.contam[i] = 0.0;
                 }
             });
+            self.x.coach.flag("filled");
+            self.x.spade_lock = true; // let go of the button before the next hole
             self.events.push("TOAST:Hole filled and firmed. Reseed it (spreader: grass seed) or lay turf — it takes 2–3 weeks to knit in.".into());
         }
     }
@@ -647,6 +661,13 @@ impl World {
         }
         let doy = day_of_year(self.day_i()) as u16;
         let in_window = if s.sow.0 <= s.sow.1 { (s.sow.0..=s.sow.1).contains(&doy) } else { doy >= s.sow.0 || doy <= s.sow.1 };
+        let inside = self.x.garden.beds[bed].inside;
+        if s.frost >= 0.0 && !inside {
+            self.x.coach.flag("tender");
+        }
+        if !in_window && !inside {
+            self.x.coach.flag("window");
+        }
         self.events.push(format!(
             "TOAST:Planted {} in {}{}",
             s.name.to_lowercase(),
@@ -921,6 +942,24 @@ impl World {
                     self.x.story.goals[0] = true;
                     self.story_trigger(Trigger::Restore(1));
                 }
+                return true;
+            }
+            // pests you can pick off by hand (slug pellets clear the whole bed of slugs)
+            let pl = &self.x.garden.plants[i];
+            if self.tool == 0 && (1..=3).contains(&pl.pest_kind) {
+                let (kind, bed) = (pl.pest_kind, pl.bed);
+                let name = ["", "aphids", "slugs", "caterpillars"][kind as usize];
+                let pellets = kind == 2 && self.x.eco.take("slug_pellets", 0.25);
+                let g = &mut self.x.garden;
+                for (k, q) in g.plants.iter_mut().enumerate() {
+                    if q.pest_kind == kind && (k == i || pellets && q.bed == bed) {
+                        q.pest = if k == i && !pellets { (q.pest - 0.5).max(0.0) } else { 0.0 };
+                        if q.pest < 0.05 {
+                            (q.pest, q.pest_kind) = (0.0, 0);
+                        }
+                    }
+                }
+                self.events.push(format!("TOAST:{}", if pellets { format!("Slug pellets round the {}: the slugs are gone", g.beds[bed as usize].name.to_lowercase()) } else { format!("Picked off the {name}{}", if g.plants[i].pest_kind == 0 { "" } else { " (some left: again)" }) }));
                 return true;
             }
             let pl = &mut self.x.garden.plants[i];
@@ -1294,6 +1333,12 @@ impl World {
 
     /// 10-minute step: soil water and turf growth on soil, greenhouse, cooking, sprinklers, robot schedule.
     pub fn step2(&mut self, dt_min: f32, w: &Hour, snowmelt_mm: f32) {
+        // the neighbour's frost warning comes the evening before, while there's still time to drain the washer
+        let today = (self.game_min / 1440.0).floor() as i64;
+        if today - self.x.coach.frost_mail > 60 && self.weather.warnings(self.game_min, self.dry_days).iter().any(|x| x.starts_with("Frost")) {
+            self.x.coach.frost_mail = today;
+            self.env.post(today, "Mrs Pritchard, next door", "Frost tonight", "They say frost tonight. Drain that pressure washer of yours (in the garage, E) or the pump will split, and get anything tender into the greenhouse.");
+        }
         // sprinklers on timers throw their arc of water
         let tod = self.game_min.rem_euclid(1440.0);
         let mut spr = vec![];
@@ -1850,7 +1895,7 @@ mod tests {
         assert!(w.env.leaf_bag > 0.0, "rake bags leaves");
         // pressure washer: spraying the driveway through the real input path lifts grime
         w.env.snow.iter_mut().for_each(|c| *c = 0.0);
-        at(&mut w, 10.0, 8.0, 0.0, -0.8);
+        at(&mut w, 10.0, 10.5, 0.0, -0.8); // open driveway: the jet lands where you look, so don't look at the car
         let grime = |w: &World| w.surfaces[0].g.iter().map(|g| g[0]).sum::<f32>();
         let g0 = grime(&w);
         run(&mut w, T_WASHER, 60, use_());
