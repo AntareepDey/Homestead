@@ -4,21 +4,16 @@
 use glam::Vec2;
 use serde::{Deserialize, Serialize};
 
-pub const BREEDS: [(&str, f32, f32, f32); 6] = [
-    // (breed, energy, digging, roaming)
-    ("Labrador", 0.7, 0.4, 0.5),
-    ("Golden Retriever", 0.65, 0.35, 0.45),
-    ("Border Collie", 1.0, 0.3, 0.7),
-    ("German Shepherd", 0.8, 0.45, 0.6),
-    ("Beagle", 0.75, 0.6, 0.9),
-    ("Rescue mix", 0.6, 0.5, 0.55),
-];
+/// One dog model (the Models/Dog scan), so one breed: the player only names him.
+pub const BREED: &str = "Golden Retriever";
+const ENERGY_TRAIT: f32 = 0.65;
+const DIG_TRAIT: f32 = 0.35;
+const ROAM: f32 = 0.45;
 pub const DOG_STATES: [&str; 9] = ["following you", "exploring", "sniffing", "napping in the shade", "bringing the ball", "barking", "digging", "drinking", "pawing at the lawn"];
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
 pub struct Dog {
     pub name: String,
-    pub breed: u8,
     pub x: f32,
     pub z: f32,
     pub yaw: f32,
@@ -99,15 +94,19 @@ impl Dog {
 }
 
 impl Dog {
-    pub fn new(name: &str, breed: u8) -> Self {
-        Dog { name: name.into(), breed: breed.min(5), x: 15.0, z: 15.5, energy: 1.0, bond: 0.4, walked_day: -1, ..Default::default() }
+    pub fn new(name: &str) -> Self {
+        Dog { name: name.into(), x: 15.0, z: 15.5, energy: 1.0, bond: 0.4, walked_day: -1, ..Default::default() }
     }
     /// Utility AI: score each behaviour from needs, time, weather and the player, pick the best, then move.
     /// Returns world effects: (urine spot, dig hole, bark, sniff hint).
     #[allow(clippy::too_many_arguments)]
     pub fn tick(&mut self, dt: f32, player: Vec2, hot: bool, storm_coming: bool, night: bool, story_spot: Option<Vec2>, rng: &mut impl FnMut() -> f32) -> DogFx {
-        let (_, energy_trait, dig_trait, roam) = BREEDS[self.breed as usize];
+        let (energy_trait, dig_trait, roam) = (ENERGY_TRAIT, DIG_TRAIT, ROAM);
         let mut fx = DogFx::default();
+        // never inside a building: a dog found there (an old save, a bad throw) steps out to the nearest open ground
+        if indoors(Vec2::new(self.x, self.z)) {
+            (self.x, self.z) = outside(Vec2::new(self.x, self.z)).into();
+        }
         self.hunger = (self.hunger + dt / 14_400.0).min(1.0);
         self.thirst = (self.thirst + dt / if hot { 3_600.0 } else { 9_000.0 }).min(1.0);
         self.energy = (self.energy - dt / 7_200.0 * energy_trait).max(0.0);
@@ -166,10 +165,8 @@ impl Dog {
         if to.length() > 0.3 && speed > 0.0 {
             v = speed;
             let step = to.normalize() * (speed * dt).min(to.length());
-            // walls: slide along them instead of walking through (any step goes if already inside, to get out)
             // ponytail: no path planning, a dog cornered in the house's L re-plans on its next state change
-            let free = |d: Vec2| indoors(me) || !indoors(me + d);
-            let step = [step, step.perp(), -step.perp()].into_iter().find(|d| free(*d)).unwrap_or(Vec2::ZERO);
+            let step = slide(me, step);
             self.x += step.x;
             self.z += step.y;
             let want = step.y.atan2(step.x);
@@ -199,7 +196,7 @@ impl Dog {
                 self.state = 4;
                 self.target = b;
                 let to = Vec2::new(b.0, b.1) - me;
-                let st = to.normalize_or_zero() * (5.0 * dt).min(to.length());
+                let st = slide(me, to.normalize_or_zero() * (5.0 * dt).min(to.length()));
                 self.x += st.x;
                 self.z += st.y;
                 self.yaw = to.y.atan2(to.x);
@@ -216,8 +213,21 @@ impl Dog {
         if self.hunger > 0.7 { "hungry" } else if self.thirst > 0.7 { "thirsty" } else if self.dirt > 0.6 { "muddy" } else if self.bond > 0.7 { "devoted" } else { "content" }
     }
 }
+/// A step that keeps out of buildings: straight on, or sliding along the wall, or not at all.
+fn slide(me: Vec2, step: Vec2) -> Vec2 {
+    [step, step.perp(), -step.perp()].into_iter().find(|d| !indoors(me + *d)).unwrap_or(Vec2::ZERO)
+}
+/// The nearest open ground to `p` (itself if already outside).
+pub(crate) fn outside(p: Vec2) -> Vec2 {
+    (1..60)
+        .flat_map(|r| (0..16).map(move |k| p + Vec2::from_angle(k as f32 * std::f32::consts::TAU / 16.0) * (r as f32 * 0.5)))
+        .chain([p])
+        .find(|q| !indoors(*q))
+        .filter(|_| indoors(p))
+        .unwrap_or(p)
+}
 /// Inside a building footprint (house, shed, greenhouse, compost): the dog keeps out.
-fn indoors(p: Vec2) -> bool {
+pub(crate) fn indoors(p: Vec2) -> bool {
     crate::sim::kind_at(p.x, p.y) == crate::sim::BUILT
 }
 #[derive(Default, Debug)]
@@ -403,7 +413,7 @@ mod tests {
     use super::*;
     #[test]
     fn dog_brisket_and_felling() {
-        let mut d = Dog::new("Rex", 0);
+        let mut d = Dog::new("Rex");
         let mut s = 3u64;
         let mut rng = || {
             s = crate::sim::hash(s);
@@ -419,6 +429,15 @@ mod tests {
             assert!(!indoors(Vec2::new(d.x, d.z)), "the dog walked into a building at ({}, {})", d.x, d.z);
         }
         assert!(marks > 0, "the dog marks the lawn now and then");
+        // a dog already inside (an old save) gets out at once; a ball on the roof never drags him in
+        (d.x, d.z) = (28.0, 15.0);
+        d.tick(0.1, Vec2::new(12.0, 16.0), false, false, false, None, &mut rng);
+        assert!(!indoors(Vec2::new(d.x, d.z)), "stuck indoors at ({}, {})", d.x, d.z);
+        d.ball = Some((28.0, 15.0));
+        for _ in 0..600 {
+            d.tick(0.1, Vec2::new(12.0, 16.0), false, false, false, None, &mut rng);
+            assert!(!indoors(Vec2::new(d.x, d.z)), "chased the ball into the house at ({}, {})", d.x, d.z);
+        }
         assert!(d.x > 0.0 && d.x < 135.0 && d.z > 0.0 && d.z < 60.0);
         let mut l = Life::new();
         l.cook = Cook { kind: 2, fire: 1.0, temp: 20.0, meat: 5.0, vents: 0.4, ..Default::default() };

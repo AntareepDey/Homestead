@@ -16,7 +16,6 @@ impl Default for Rules {
         Rules::preset(1)
     }
 }
-pub const PRESETS: [&str; 3] = ["Zen", "Homeowner", "Hardcore"];
 impl Rules {
     pub fn preset(p: u8) -> Self {
         match p {

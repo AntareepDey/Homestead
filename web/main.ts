@@ -1,14 +1,54 @@
 // Homestead UI thread: loading screen, title, pause menu + settings, checkpoints, input bus, diegetic HUD, phone, audio.
 // The game itself (wasm + WebGPU) runs in worker.ts on an OffscreenCanvas.
-import { CURRENT, gz, listCheckpoints, readFile, removeFile, unpack, writeFile } from "./save";
+import { CURRENT, gz, isCheckpoint, listCheckpoints, opfs, readFile, removeFile, unpack, writeFile } from "./save";
 import { makePhone } from "./phone";
 import { makePanels } from "./panels";
 import { makeAudio } from "./audio";
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const canvas = $<HTMLCanvasElement>("c");
-const show = (id: string | null) => document.querySelectorAll<HTMLElement>(".screen").forEach((s) => (s.hidden = s.id !== id));
 const esc = (s: string) => String(s).replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`);
+
+// ---------- title backdrop: in-game shots (web/assets/intro) crossfading under a slow push-in ----------
+const SLIDES: [string, string, string][] = [
+  ["dusk", "The lot", "Two acres. It remembers everything."],
+  ["dog", "Head of security", "Works for belly rubs. Sheds on everything."],
+  ["wash", "The driveway", "Pressure makes perfect."],
+  ["car", "Sunday best", "Wash it. Wax it. Watch it rain."],
+  ["garden", "The back lawn", "Mow a third. Never more."],
+  ["winter", "January", "Grit the path before the freeze."],
+  ["night", "Lights out", "Tomorrow: the gutters."],
+];
+const SLIDE_MS = 7000;
+$("slides").innerHTML = SLIDES.map(([f], i) => `<div class="slide" style="background-image:url(./assets/intro/${f}.jpg);--kx:${i % 2 ? -1.6 : 1.6}%;--ky:${i % 3 ? 0.8 : -0.8}%"></div>`).join("");
+$("ticks").innerHTML = SLIDES.map(() => "<i></i>").join("");
+$("ticks").style.setProperty("--dur", `${SLIDE_MS}ms`);
+let slide = -1, slideTimer = 0;
+function nextSlide() {
+  slide = (slide + 1) % SLIDES.length;
+  document.querySelectorAll("#slides .slide").forEach((el, i) => el.classList.toggle("on", i === slide));
+  document.querySelectorAll("#ticks i").forEach((el, i) => (el.className = i === slide ? "on" : i < slide ? "done" : ""));
+  const cap = $("slidecap");
+  cap.innerHTML = `<i>${String(slide + 1).padStart(2, "0")} — ${esc(SLIDES[slide][1])}</i><b>${esc(SLIDES[slide][2])}</b>`;
+  cap.classList.remove("in");
+  void cap.offsetWidth; // restart the caption's entrance animation
+  cap.classList.add("in");
+}
+/** Show one full-screen UI screen (null = the game view). The backdrop runs behind every screen, stops in game. */
+function show(id: string | null) {
+  document.querySelectorAll<HTMLElement>(".screen").forEach((s) => {
+    if (s.id === id) return (s.hidden = false), s.classList.remove("leaving");
+    if (s.hidden || s.classList.contains("leaving")) return;
+    s.classList.add("leaving"); // fade out, then hide (unless it was shown again meanwhile)
+    setTimeout(() => s.classList.contains("leaving") && ((s.hidden = true), s.classList.remove("leaving")), s.id === "loading" ? 500 : 220);
+  });
+  const on = id !== null && id !== "unsupported";
+  $("intro").classList.toggle("off", !on);
+  if (on) $("hud").hidden = true;
+  else if (playing) $("hud").hidden = false; // back from a menu screen to the (paused) game
+  if (on && !slideTimer) nextSlide(), (slideTimer = setInterval(nextSlide, SLIDE_MS));
+  if (!on) clearInterval(slideTimer), (slideTimer = 0);
+}
 
 // ---------- settings (localStorage) ----------
 const settings = { fov: 75, sens: 0.0025, invert: false, toggleUse: false, quality: 1, volume: 0.6, vfx: 1, vamb: 0.7, vmus: 0.6, turn: 2.2, subtitles: true, shake: true, bob: true, cb: false, dynres: false, cap: 60, keys: {} as Record<string, string>, ...JSON.parse(localStorage.getItem("hs-settings") || "{}") };
@@ -28,10 +68,11 @@ const busOr = (i: number, v: number) => Atomics.or(bus, i, v);
 
 let hud: any = {};
 let playing = false, paused = false, phoneOpen = false, revealOpen = false, booted = false, modalOpen = false, camOn = false;
-let pendingSetup: { dog: string; breed: number; preset: number } | null = null;
+let pendingSetup: { dog: string; preset: number } | null = null;
 let cpuMs = 0, frameMs = 16, engine = "";
 let dtLog: number[] = [];
-let photoWaiter: ((url: string) => void) | null = null;
+let photoWaiter: ((b: Blob) => void) | null = null;
+let onSaved: (() => void) | null = null;
 worker.onmessage = ({ data: m }) => {
   switch (m.t) {
     case "progress":
@@ -60,13 +101,11 @@ worker.onmessage = ({ data: m }) => {
       break;
     case "saved":
       if (m.name !== CURRENT) toast("Checkpoint saved.");
+      else onSaved?.(), (onSaved = null);
       break;
     case "photo":
       if (photoWaiter) {
-        const fr = new FileReader();
-        const r = photoWaiter;
-        fr.onload = () => r(fr.result as string);
-        fr.readAsDataURL(m.blob);
+        photoWaiter(m.blob);
         photoWaiter = null;
       } else {
         // photos go to the phone's Photos app (OPFS); download from there
@@ -97,20 +136,68 @@ async function titleScreen() {
   playing = false;
   $("hud").hidden = true;
   const f = await readFile(CURRENT);
-  let info = "";
-  if (f) {
-    try {
-      const h = unpack(f).header;
-      info = `${esc(h.date)} · ${esc(h.place)} · ${h.mode === 0 ? "Realistic" : "Set"} mode`;
-    } catch {
-      info = "Unreadable save";
-    }
-  }
+  let h: any = null;
+  try {
+    h = f && unpack(f).header;
+  } catch {}
   $("continue").hidden = !f;
-  $("continueinfo").innerHTML = info;
+  $("continueinfo").textContent = h ? `${h.date} · ${h.place} · ${h.mode === 0 ? "Realistic" : "Set"} mode` : "Unreadable save";
   $("exportcur").hidden = !f;
+  $("engine").textContent = `${engine} engine`;
+  // the "last played" postcard: a photo from your last pause, where and when
+  freeThumbs();
+  $("lastplay").hidden = !h;
+  if (h) {
+    $<HTMLImageElement>("lastimg").src = (await thumbUrl(THUMB)) ?? "./assets/intro/dusk.jpg";
+    $("lastplace").textContent = h.place;
+    $("lastwhen").textContent = `${h.date}${h.saved ? ` · played ${ago(h.saved)}` : ""}`;
+  }
   show("menu");
   (f ? $("continue") : $("newgamebtn")).focus();
+}
+const rtf = new Intl.RelativeTimeFormat(undefined, { numeric: "auto" });
+function ago(ms: number) {
+  const min = (ms - Date.now()) / 60000;
+  for (const [u, n] of [["day", 1440], ["hour", 60], ["minute", 1]] as const) if (Math.abs(min) >= n || u === "minute") return rtf.format(Math.round(min / n), u);
+}
+// ---------- menu lists (title, pause, workbench): one bar glides to the focused item; ↑/↓ or the mouse wheel step through ----------
+const activeNav = () => [...document.querySelectorAll<HTMLElement>(".mlist")].find((n) => n.offsetParent && !n.closest(".leaving"));
+function stepMenu(dir: number) {
+  const nav = activeNav();
+  if (!nav) return false;
+  const items = [...nav.querySelectorAll<HTMLElement>(".mi:not([hidden])")];
+  const i = items.indexOf(document.activeElement as HTMLElement), n = items.length;
+  items[i < 0 ? (dir > 0 ? 0 : n - 1) : (i + dir + n) % n].focus({ preventScroll: true });
+  return true;
+}
+addEventListener("keydown", (e) => {
+  if ((e.code !== "ArrowUp" && e.code !== "ArrowDown") || (document.activeElement as HTMLElement)?.closest(".ppanel")) return;
+  if (stepMenu(e.code === "ArrowDown" ? 1 : -1)) e.preventDefault();
+});
+let navWheelT = 0;
+addEventListener("wheel", (e) => {
+  if ((e.target as Element).closest?.(".card, .ppanel, #phone") || Math.abs(e.deltaY) < 4) return;
+  const now = performance.now();
+  if (now - navWheelT > 240 && stepMenu(Math.sign(e.deltaY))) navWheelT = now; // one item per notch, however fast the wheel spins
+}, { passive: true });
+document.querySelectorAll<HTMLElement>(".mlist .mi").forEach((b) => wireMi(b));
+function wireMi(b: HTMLElement) {
+  // mouse and keys share one highlight. Only real pointer movement counts: an item sliding under a resting pointer
+  // fires synthetic events with no movement, and following those made the highlight fight the keys and wheel.
+  b.onpointermove = (e) => (e.movementX || e.movementY) && document.activeElement !== b && b.focus({ preventScroll: true });
+  b.onfocus = () => {
+    const nav = b.closest(".mlist")!;
+    const bar = nav.querySelector<HTMLElement>(".mbar")!;
+    bar.style.setProperty("--bh", `${b.offsetHeight - 20}px`);
+    bar.style.transform = `translateY(${b.offsetTop + 10}px)`;
+    bar.style.opacity = "1";
+    const d = nav.parentElement!.querySelector<HTMLElement>(".mdesc");
+    if (!d) return;
+    d.textContent = b.querySelector("span")?.textContent ?? "";
+    d.classList.remove("in");
+    void d.offsetWidth; // restart the fade
+    d.classList.add("in");
+  };
 }
 $("continue").onclick = async () => {
   const f = await readFile(CURRENT);
@@ -138,10 +225,37 @@ $("importbtn").onclick = () => {
     }
     if ((await readFile(CURRENT)) && !confirm("Replace your current homestead with the imported one?")) return;
     await writeFile(CURRENT, f);
+    await removeFile(THUMB);
     titleScreen();
   };
   i.click();
 };
+// ---------- thumbnails: a 640 px JPEG of the game view, beside each save (game.jpg, cp-….jpg) ----------
+const THUMB = "game.jpg";
+const thumbOf = (save: string) => save.replace(/\.homestead$/, ".jpg");
+/** Photograph the current frame into `name`. The worker only renders unpaused, so call before pausing it. */
+function grabThumb(name: string) {
+  return new Promise<void>((done) => {
+    const t = setTimeout(() => ((photoWaiter = () => {}), done()), 1000); // a late photo is dropped, not filed in Photos
+    photoWaiter = async (b) => {
+      clearTimeout(t);
+      const bmp = await createImageBitmap(b);
+      const c = new OffscreenCanvas(640, Math.round((640 * bmp.height) / bmp.width));
+      c.getContext("2d")!.drawImage(bmp, 0, 0, c.width, c.height);
+      await writeFile(name, new Uint8Array(await (await c.convertToBlob({ type: "image/jpeg", quality: 0.8 })).arrayBuffer()));
+      done();
+    };
+    worker.postMessage({ t: "photo" });
+  });
+}
+const urls: string[] = [];
+/** Object URL for a stored thumbnail (or null); revoked the next time a screen lists thumbnails. */
+async function thumbUrl(name: string) {
+  const f = await readFile(name);
+  return f ? (urls.push(URL.createObjectURL(new Blob([f as BlobPart], { type: "image/jpeg" }))), urls.at(-1)!) : null;
+}
+const freeThumbs = () => urls.splice(0).forEach((u) => URL.revokeObjectURL(u));
+
 let cpBack = "menu";
 async function checkpointsScreen(back: string) {
   cpBack = back;
@@ -150,11 +264,12 @@ async function checkpointsScreen(back: string) {
   show("checkpoints");
   const cps = await listCheckpoints();
   box.innerHTML = cps.length ? "" : "<p class='muted'>No checkpoints yet. Pause the game (Esc) and choose “Save checkpoint”.</p>";
+  freeThumbs();
   for (const c of cps) {
     const row = document.createElement("div");
-    row.className = "slot";
-    const when = c.header.saved ? new Date(c.header.saved).toLocaleString() : "";
-    row.innerHTML = `<span><b>${esc(c.header.label || c.header.date)}</b><br><span class="muted">${esc(c.header.date)} · saved ${esc(when)}</span></span><span></span>`;
+    row.className = "cp";
+    const th = await thumbUrl(thumbOf(c.name));
+    row.innerHTML = `<div class="th" ${th ? `style="background-image:url(${th})"` : ""}></div><div class="meta"><b>${esc(c.header.label || c.header.date)}</b><span>${esc(c.header.date)} · ${esc(c.header.place ?? "")}</span><span>Saved ${c.header.saved ? esc(ago(c.header.saved) ?? "") : ""}</span></div><div class="act"></div>`;
     const btns = row.lastElementChild!;
     const add = (label: string, fn: () => void) => {
       const b = document.createElement("button");
@@ -168,12 +283,12 @@ async function checkpointsScreen(back: string) {
       if (f) loadSave(f, false);
     });
     add("Delete", async () => {
-      if (confirm("Delete this checkpoint?")) await removeFile(c.name), checkpointsScreen(back);
+      if (confirm("Delete this checkpoint?")) await removeFile(c.name), await removeFile(thumbOf(c.name)), checkpointsScreen(back);
     });
     box.append(row);
   }
 }
-$("cpback").onclick = () => (cpBack === "pause" ? openPause("Checkpoints") : titleScreen());
+$("cpback").onclick = () => (cpBack === "pause" ? openPause() : titleScreen());
 
 const form = $<HTMLFormElement>("ngform");
 let geo: { lat: number; lon: number } | null = null;
@@ -219,8 +334,9 @@ form.onsubmit = async (e) => {
     const d = $<HTMLInputElement>("date").valueAsDate || new Date();
     opts = { seed, mode, preset: +$<HTMLSelectElement>("preset").value, lat: null, lon: null, city: "", start_min: d.getTime() / 60000 };
   }
-  pendingSetup = { dog: $<HTMLInputElement>("dogname").value || "Biscuit", breed: +$<HTMLSelectElement>("breed").value, preset: +$<HTMLSelectElement>("difficulty").value };
-  for (const c of await listCheckpoints()) await removeFile(c.name); // one game: a new homestead starts a fresh checkpoint history
+  pendingSetup = { dog: $<HTMLInputElement>("dogname").value.trim() || "Biscuit", preset: +(form.elements.namedItem("difficulty") as RadioNodeList).value };
+  for (const c of await listCheckpoints()) await removeFile(c.name), await removeFile(thumbOf(c.name)); // one game: a new homestead starts a fresh checkpoint history
+  await removeFile(THUMB);
   startGame(null, JSON.stringify(opts), 0);
 };
 
@@ -249,7 +365,7 @@ function enterGame() {
   if (pendingSetup) {
     const s = pendingSetup;
     pendingSetup = null;
-    call("adopt_dog", s.dog, s.breed);
+    call("adopt_dog", s.dog);
     call("set_rules", s.preset, true, true, true, true, false);
   }
   show(null);
@@ -295,17 +411,22 @@ function updateLookHint() {
 }
 canvas.addEventListener("click", () => lock());
 
-const PAUSE_TABS = ["Resume", "Settings", "Weather", "Checkpoints", "Controls", "Quit to title"] as const;
-type PauseTab = (typeof PAUSE_TABS)[number];
-function openPause(tab: PauseTab = "Settings") {
+type PauseTab = "Resume" | "Save" | "Checkpoints" | "Settings" | "Weather" | "Controls" | "Quit to title";
+document.querySelectorAll<HTMLElement>("#pausenav .mi").forEach((b) => (b.onclick = () => pauseTab(b.dataset.tab as PauseTab)));
+/** Open the pause menu, optionally with one of its panels showing. */
+function openPause(tab?: PauseTab) {
   if (!playing) return;
   if (phoneOpen) togglePhone();
+  if (!paused) grabThumb(THUMB).then(() => paused && worker.postMessage({ t: "pause", on: true })); // the title's "last played" postcard
   paused = true;
-  worker.postMessage({ t: "pause", on: true });
   unlock();
   show(null);
   $("pause").hidden = false;
-  pauseTab(tab);
+  $("pinfo").textContent = [hud.date, hud.temp != null && `${Math.round(hud.temp)}°C`, hud.money_on && `£${(+hud.money).toFixed(0)}`].filter(Boolean).join(" · ");
+  $("pausebody").hidden = true;
+  document.querySelectorAll("#pausenav .mi").forEach((b) => b.classList.remove("cur"));
+  if (tab) pauseTab(tab);
+  document.querySelector<HTMLElement>(`#pausenav .mi[data-tab="${tab ?? "Resume"}"]`)!.focus({ preventScroll: true });
   updateLookHint();
 }
 function resume() {
@@ -318,183 +439,332 @@ function resume() {
 async function pauseTab(tab: PauseTab) {
   if (tab === "Resume") return resume();
   if (tab === "Quit to title") {
-    worker.postMessage({ t: "save" });
     $("pause").hidden = true;
     paused = false;
+    await new Promise<void>((r) => ((onSaved = r), setTimeout(r, 3000), worker.postMessage({ t: "save" }))); // the title reads this save's header
     return titleScreen();
   }
   if (tab === "Checkpoints") {
     $("pause").hidden = true;
     return checkpointsScreen("pause");
   }
-  $("pausetabs").innerHTML = "";
-  for (const name of PAUSE_TABS) {
-    const b = document.createElement("button");
-    b.textContent = name;
-    b.setAttribute("aria-selected", String(name === tab));
-    b.onclick = () => pauseTab(name);
-    $("pausetabs").append(b);
-  }
+  document.querySelectorAll<HTMLElement>("#pausenav .mi").forEach((b) => b.classList.toggle("cur", b.dataset.tab === tab));
   const el = $("pausebody");
-  if (tab === "Settings") {
+  if (el.hidden || el.dataset.tab !== tab) {
+    el.hidden = false;
+    el.style.animation = "none";
+    void el.offsetWidth; // replay the slide-in for a new panel
+    el.style.animation = "";
+  }
+  el.dataset.tab = tab;
+  if (tab === "Save") return panel("Save checkpoint", [{ name: "Save", rows: saveRows }]);
+  if (tab === "Settings") return panel("Settings", SETTINGS);
+  if (tab === "Weather") return panel("Weather", WEATHER);
+  if (tab === "Controls") return panel("Controls", [{ name: "Controls", rows: controlRows }]);
+}
+
+// ---------- pause panels: rows of options (label · value) on the dimmed game, a help pane for the focused row ----------
+type Opt = {
+  label: string;
+  desc?: string;
+  img?: string; // shown in the help pane
+  bool?: [() => boolean, (v: boolean) => unknown];
+  choice?: [() => number, (i: number) => unknown, string[]];
+  range?: [() => number, (v: number) => unknown, number, number, number, (v: number) => string]; // get, set, min, max, step, format
+  act?: [() => string, () => unknown]; // value text, action (Enter / click)
+  info?: string; // read-only value (HTML)
+  meter?: number; // 0..1 condition bar shown before the value
+  pick?: [string[], (i: number) => unknown]; // jobs to choose from (←/→) and do (Enter)
+  html?: string; // a control of its own (HTML), e.g. a text field
+  redraw?: boolean; // the change alters other rows: rebuild the list
+};
+type Sec = { name: string; sub?: string; rows: () => Promise<(Opt | string)[]> }; // a string is a group heading
+const secOf: Record<string, string> = {}; // the section last open in each panel
+let cycleSec = (_d: number) => {};
+async function panel(title: string, secs: Sec[], el = $("pausebody")) {
+  if (!secs.some((s) => s.name === secOf[title])) secOf[title] = secs[0].name;
+  el.innerHTML = `${secs.length > 1 ? `<nav class="ptabs">${secs.map((s) => `<button data-sec="${esc(s.name)}">${esc(s.name)}</button>`).join("")}<i class="tline"></i></nav>` : ""}
+    <h2></h2><p class="psub" hidden></p><div class="pgrid"><div class="prows"></div><aside class="phelp" aria-live="polite"></aside></div>`;
+  const tabs = [...el.querySelectorAll<HTMLElement>(".ptabs button")];
+  const rowsEl = el.querySelector<HTMLElement>(".prows")!;
+  const draw = async (keep = false) => {
+    const sec = secs.find((s) => s.name === secOf[title])!;
+    tabs.forEach((t) => t.classList.toggle("on", t.dataset.sec === sec.name));
+    const on = tabs.find((t) => t.classList.contains("on"));
+    if (on) el.querySelector<HTMLElement>(".tline")!.style.transform = `translateX(${on.offsetLeft}px) scaleX(${on.offsetWidth / 100})`;
+    el.querySelector("h2")!.textContent = secs.length > 1 ? sec.name : title;
+    const idx = keep ? [...rowsEl.querySelectorAll(".opt")].indexOf(document.activeElement as HTMLElement) : -1;
+    const opts = await sec.rows(); // may fill in sec.sub
+    const sub = el.querySelector<HTMLElement>(".psub")!;
+    sub.hidden = !sec.sub;
+    sub.innerHTML = sec.sub ?? "";
+    rowsEl.replaceChildren(...opts.map((o) => (typeof o === "string" ? Object.assign(document.createElement("div"), { className: "pgroup", textContent: o }) : optRow(o, () => draw(true)))));
+    const rows = rowsEl.querySelectorAll<HTMLElement>(".opt");
+    if (idx >= 0) return rows[Math.min(idx, rows.length - 1)]?.focus({ preventScroll: true });
+    rowsEl.classList.remove("in");
+    void rowsEl.offsetWidth; // fade the new section in
+    rowsEl.classList.add("in");
+    help(opts.find((o): o is Opt => typeof o !== "string") ?? null);
+    if (el.contains(document.activeElement)) rows[0]?.focus({ preventScroll: true }); // switching sections from the keyboard
+  };
+  tabs.forEach((t) => (t.onclick = () => ((secOf[title] = t.dataset.sec!), draw())));
+  cycleSec = (d) => {
+    if (secs.length < 2) return;
+    const i = secs.findIndex((s) => s.name === secOf[title]);
+    secOf[title] = secs[(i + d + secs.length) % secs.length].name;
+    draw();
+  };
+  await draw();
+}
+function help(o: Opt | null) {
+  const h = document.querySelector<HTMLElement>(".ov:not([hidden]) .phelp");
+  if (!h) return;
+  h.innerHTML = o ? `<b>${esc(o.label)}</b>${o.desc ? `<p>${esc(o.desc)}</p>` : ""}${o.img ? `<img src="${o.img}" alt="">` : ""}` : "";
+  h.classList.remove("in");
+  void h.offsetWidth;
+  h.classList.add("in");
+}
+const pickSel = new Map<string, number>(); // the job last chosen on each picker row
+const chev = (c: string) => `<span class="ch">${c}</span>`;
+function optRow(o: Opt, redraw: () => void) {
+  const r = document.createElement("div");
+  r.className = "opt";
+  r.tabIndex = 0;
+  r.innerHTML = `<span class="l">${esc(o.label)}</span><span class="v"></span>`;
+  const v = r.querySelector<HTMLElement>(".v")!;
+  const meter = o.meter == null ? "" : `<span class="bar cond"><i style="transform:scaleX(${o.meter});background:${o.meter > 0.6 ? "#4cd964" : o.meter > 0.3 ? "#ffcc00" : "#ff3b30"}"></i></span><b class="num">${Math.round(o.meter * 100)}%</b>`;
+  const paint = () => {
+    if (o.pick) v.innerHTML = `${meter}${chev("‹")}<b>${esc(o.pick[0][pickSel.get(o.label) ?? 0] ?? "")}</b>${chev("›")}`;
+    else if (o.bool) v.innerHTML = `${chev("‹")}<b>${o.bool[0]() ? "On" : "Off"}</b>${chev("›")}`;
+    else if (o.choice) v.innerHTML = `${chev("‹")}<b>${esc(o.choice[2][o.choice[0]()] ?? "")}</b>${chev("›")}`;
+    else if (o.range) {
+      const [g, , lo, hi, , f] = o.range;
+      v.innerHTML = `<span class="bar"><i style="transform:scaleX(${(g() - lo) / (hi - lo)})"></i></span><b class="num">${esc(f(g()))}</b>`;
+    } else if (o.act) v.innerHTML = `<b>${esc(o.act[0]())}</b>${chev("›")}`;
+    else if (o.info != null) v.innerHTML = o.info;
+  };
+  if (o.html != null) v.innerHTML = o.html;
+  const done = async (p: unknown) => {
+    await p;
+    paint();
+    saveSettings();
+    if (o.redraw) redraw();
+  };
+  const step = (d: number) => {
+    if (o.pick) return pickSel.set(o.label, ((pickSel.get(o.label) ?? 0) + d + o.pick[0].length) % o.pick[0].length), paint();
+    if (o.bool) return done(o.bool[1](!o.bool[0]()));
+    if (o.choice) return done(o.choice[1]((o.choice[0]() + d + o.choice[2].length) % o.choice[2].length));
+    if (o.range) {
+      const [g, s, lo, hi, st] = o.range;
+      return done(s(Math.min(hi, Math.max(lo, +(g() + d * st).toFixed(4)))));
+    }
+  };
+  const press = () => {
+    if (o.pick) return done(o.pick[1](pickSel.get(o.label) ?? 0));
+    if (o.act) {
+      const p = o.act[1]();
+      paint(); // e.g. "Press a key…" while it waits
+      return done(p);
+    }
+    if (o.html != null) return r.querySelector<HTMLElement>("input")?.focus();
+    if (!o.range) step(1);
+  };
+  const setFrom = (e: PointerEvent, bar: HTMLElement) => {
+    const [, s, lo, hi, st] = o.range!;
+    const f = Math.min(1, Math.max(0, (e.clientX - bar.getBoundingClientRect().left) / bar.offsetWidth));
+    done(s(+(lo + Math.round((f * (hi - lo)) / st) * st).toFixed(4)));
+  };
+  r.onkeydown = (e) => {
+    if ((e.target as HTMLElement).tagName === "INPUT") return e.code === "Enter" && (e.preventDefault(), (r.nextElementSibling as any)?.press?.()); // Enter in a field presses the next row
+    if (e.code === "ArrowLeft" || e.code === "ArrowRight") return e.preventDefault(), step(e.code === "ArrowLeft" ? -1 : 1);
+    if (e.code === "Enter" || e.code === "Space") return e.preventDefault(), press();
+  };
+  r.onpointerdown = (e) => {
+    const t = e.target as HTMLElement;
+    const bar = t.closest<HTMLElement>(".bar");
+    if (bar) {
+      bar.setPointerCapture(e.pointerId);
+      bar.onpointermove = (m) => m.buttons && setFrom(m, bar);
+      return setFrom(e, bar);
+    }
+    if (t.closest(".ch")) return step(t.textContent === "‹" ? -1 : 1);
+    if (t.tagName !== "INPUT") press();
+  };
+  r.onpointermove = (e) => (e.movementX || e.movementY) && !r.contains(document.activeElement) && r.focus({ preventScroll: true });
+  r.onfocus = () => help(o);
+  (r as any).press = press;
+  paint();
+  return r;
+}
+// ↑/↓ inside a panel walk its rows, Q/E switch its sections, → from the menu steps into the open panel
+const openOv = () => document.querySelector<HTMLElement>(".ov:not([hidden])");
+addEventListener("keydown", (e) => {
+  const ov = openOv();
+  if (!ov) return;
+  const body = ov.querySelector<HTMLElement>(".ppanel")!;
+  const a = document.activeElement as HTMLElement | null;
+  if (a?.closest(".ppanel")) {
+    if (a.tagName === "INPUT" && e.code !== "ArrowUp" && e.code !== "ArrowDown") return;
+    if (e.code === "KeyQ" || e.code === "KeyE") return cycleSec(e.code === "KeyQ" ? -1 : 1);
+    if (e.code !== "ArrowUp" && e.code !== "ArrowDown") return;
+    e.preventDefault();
+    const rows = [...body.querySelectorAll<HTMLElement>(".opt")];
+    const i = rows.findIndex((r) => r.contains(a));
+    rows[Math.min(rows.length - 1, Math.max(0, i + (e.code === "ArrowDown" ? 1 : -1)))]?.focus();
+  } else if (a?.closest(".mlist") && e.code === "ArrowRight" && !body.hidden) {
+    body.querySelector<HTMLElement>(".opt")?.focus();
+  }
+});
+document.querySelectorAll<HTMLElement>(".ov").forEach((ov) => ov.addEventListener("focusin", () => {
+  const inPanel = !!(document.activeElement as HTMLElement).closest(".ppanel");
+  ov.querySelector(".hints")!.innerHTML = inPanel
+    ? `<span><kbd>↑</kbd><kbd>↓</kbd> Move</span><span><kbd>←</kbd><kbd>→</kbd> Adjust</span>${ov.querySelector(".ptabs") ? "<span><kbd>Q</kbd><kbd>E</kbd> Section</span>" : ""}<span><kbd>Esc</kbd> Back</span>`
+    : `<span><kbd>↑</kbd><kbd>↓</kbd> Move</span><span><kbd>${ov.id === "station" ? "→" : "Enter"}</kbd> Select</span><span><kbd>Esc</kbd> ${ov.dataset.esc}</span>`;
+}));
+
+const pct = (v: number) => `${Math.round(v * 100)}%`;
+const keyName = (c: string) => c.replace(/^Key|^Digit/, "").replace(/^(Shift|Control|Alt)(Left|Right)$/, "$1").replace("Control", "Ctrl");
+const ACTIONS: [string, string][] = [["KeyW", "Forward"], ["KeyS", "Back"], ["KeyA", "Left"], ["KeyD", "Right"], ["KeyE", "Interact"], ["KeyF", "Inspect"], ["KeyP", "Phone"], ["KeyQ", "Watch"], ["KeyR", "Attachment / swap mower"], ["KeyG", "Chemical / grass bag"], ["KeyV", "Washer unit"], ["KeyK", "Camera"], ["ShiftLeft", "Sprint"], ["ControlLeft", "Crouch"], ["KeyB", "Throw the dog's ball"]];
+let capturing = "";
+/** Rebind: wait for the next key (Esc cancels). */
+const rebind = (code: string) => new Promise<void>((res) => {
+  capturing = code;
+  const h = (ev: KeyboardEvent) => {
+    ev.preventDefault();
+    ev.stopPropagation();
+    if (ev.code !== "Escape") settings.keys[code] = ev.code;
+    capturing = "";
+    removeEventListener("keydown", h, true);
+    res();
+  };
+  addEventListener("keydown", h, true);
+});
+const perf = () => worker.postMessage({ t: "perf", dynres: settings.dynres, cap: settings.cap, quality: settings.quality });
+const SETTINGS: Sec[] = [
+  { name: "Gameplay", rows: async () => {
     const p = JSON.parse(await call("phone"));
     const r = p.rules;
-    const ACTIONS: [string, string][] = [["KeyW", "Forward"], ["KeyS", "Back"], ["KeyA", "Left"], ["KeyD", "Right"], ["KeyE", "Interact"], ["KeyF", "Inspect"], ["KeyP", "Phone"], ["KeyQ", "Watch"], ["KeyR", "Attachment / swap mower"], ["KeyG", "Chemical / grass bag"], ["KeyV", "Washer unit"], ["KeyK", "Camera"], ["ShiftLeft", "Sprint"], ["ControlLeft", "Crouch"], ["KeyB", "Throw the dog's ball"]];
-    el.innerHTML = `<h2>Settings</h2>
-      <h3>Gameplay</h3>
-      <label>Difficulty <select id="s-pre"><option value="0">Zen — no money or fines, decay at half speed</option><option value="1">Homeowner — budget, reminders then fines</option><option value="2">Hardcore — tight budget, strict</option></select></label>
-      <label><input type="checkbox" id="s-money" ${r.money ? "checked" : ""}> Money</label> <label><input type="checkbox" id="s-appeal" ${r.appeal ? "checked" : ""}> Curb appeal</label>
-      <label><input type="checkbox" id="s-neglect" ${r.neglect ? "checked" : ""}> Neglect</label> <label><input type="checkbox" id="s-fines" ${r.fines ? "checked" : ""}> Fines and letters</label>
-      <label><input type="checkbox" id="s-ret" ${r.auto_return ? "checked" : ""}> Auto-return tools</label>
-      ${p.mode === 1 ? `<label>Clock speed <input id="s-clock" type="range" min="1" max="60" step="0.5" value="${p.clock}"> <span id="s-clockv">${p.clock}×</span></label>
-      <label><input id="s-keep" type="checkbox" ${p.keep_running ? "checked" : ""}> Keep time running while the game is closed</label>` : `<p class="muted">Realistic mode: the clock runs at 1.5× and keeps running while paused or closed.</p>`}
-      <h3>Graphics</h3>
-      <label>Tier <select id="s-q"><option value="0">Low (iGPU floor)</option><option value="1">Medium (iGPU default)</option><option value="2">High (mid-range GPU)</option><option value="3">Ultra (high-end GPU)</option></select></label>
-      <label><input id="s-dyn" type="checkbox" ${settings.dynres ? "checked" : ""}> Dynamic resolution (holds the frame rate by stepping the tier down and back up)</label>
-      <label>Frame cap <select id="s-cap"><option value="30">30</option><option value="60">60</option><option value="0">Uncapped (display rate)</option></select></label>
-      <label>Field of view <input id="s-fov" type="range" min="70" max="110" value="${settings.fov}"> <span id="s-fovv">${settings.fov}°</span></label>
-      <h3>Controls and accessibility</h3>
-      <label>Mouse sensitivity <input id="s-sens" type="range" min="0.0005" max="0.006" step="0.0005" value="${settings.sens}"></label>
-      <label>Arrow-key turn speed <input id="s-turn" type="range" min="0.5" max="5" step="0.1" value="${settings.turn}"></label>
-      <label><input id="s-inv" type="checkbox" ${settings.invert ? "checked" : ""}> Invert look</label>
-      <label><input id="s-tog" type="checkbox" ${settings.toggleUse ? "checked" : ""}> Toggle instead of hold to use tools</label>
-      <label><input id="s-bob" type="checkbox" ${settings.bob ? "checked" : ""}> Head bob</label> <label><input id="s-shake" type="checkbox" ${settings.shake ? "checked" : ""}> Camera shake</label>
-      <label><input id="s-subs" type="checkbox" ${settings.subtitles ? "checked" : ""}> Subtitles for meaningful sounds</label>
-      <label><input id="s-cb" type="checkbox" ${settings.cb ? "checked" : ""}> Colour-blind-safe overlays (blue–orange)</label>
-      <details><summary>Rebind keys</summary><table class="keys">${ACTIONS.map(([c, n]) => `<tr><td>${n}</td><td><button data-bind="${c}">${(settings.keys[c] || c).replace(/^Key|^Digit/, "")}</button></td></tr>`).join("")}</table><button id="s-keyreset">Reset to defaults</button></details>
-      <h3>Audio</h3>
-      <label>Master <input id="s-vol" type="range" min="0" max="1" step="0.05" value="${settings.volume}"></label>
-      <label>Effects <input id="s-vfx" type="range" min="0" max="1" step="0.05" value="${settings.vfx}"></label>
-      <label>Ambience <input id="s-vamb" type="range" min="0" max="1" step="0.05" value="${settings.vamb}"></label>
-      <label>Music and radio <input id="s-vmus" type="range" min="0" max="1" step="0.05" value="${settings.vmus}"></label>
-      <p class="muted">Weather data by Open-Meteo.com (CC BY 4.0).</p>`;
-    $<HTMLSelectElement>("s-pre").value = String(r.preset);
-    $<HTMLSelectElement>("s-q").value = String(settings.quality);
-    $<HTMLSelectElement>("s-cap").value = String(settings.cap);
-    const rules = (preset: number) => call("set_rules", preset, $<HTMLInputElement>("s-money").checked, $<HTMLInputElement>("s-appeal").checked, $<HTMLInputElement>("s-neglect").checked, $<HTMLInputElement>("s-fines").checked, $<HTMLInputElement>("s-ret").checked);
-    $("s-pre").onchange = async (e) => (await rules(+(e.target as HTMLSelectElement).value), pauseTab("Settings"));
-    for (const id of ["s-money", "s-appeal", "s-neglect", "s-fines", "s-ret"]) $(id).onchange = () => rules(-1);
-    $("s-q").onchange = (e) => call("set_quality", (settings.quality = +(e.target as HTMLSelectElement).value));
-    $("s-dyn").onchange = (e) => worker.postMessage({ t: "perf", dynres: (settings.dynres = (e.target as HTMLInputElement).checked), cap: settings.cap, quality: settings.quality });
-    $("s-cap").onchange = (e) => worker.postMessage({ t: "perf", dynres: settings.dynres, cap: (settings.cap = +(e.target as HTMLSelectElement).value), quality: settings.quality });
-    $("s-fov").oninput = (e) => (call("set_fov", (settings.fov = +(e.target as HTMLInputElement).value)), ($("s-fovv").textContent = `${settings.fov}°`));
-    $("s-sens").oninput = (e) => (settings.sens = +(e.target as HTMLInputElement).value);
-    $("s-turn").oninput = (e) => (settings.turn = +(e.target as HTMLInputElement).value);
-    $("s-inv").onchange = (e) => (settings.invert = (e.target as HTMLInputElement).checked);
-    $("s-tog").onchange = (e) => (settings.toggleUse = (e.target as HTMLInputElement).checked);
-    $("s-bob").onchange = (e) => call("set_access", (settings.bob = (e.target as HTMLInputElement).checked), settings.cb);
-    $("s-cb").onchange = (e) => call("set_access", settings.bob, (settings.cb = (e.target as HTMLInputElement).checked));
-    $("s-shake").onchange = (e) => (settings.shake = (e.target as HTMLInputElement).checked);
-    $("s-subs").onchange = (e) => (settings.subtitles = (e.target as HTMLInputElement).checked);
-    for (const [id, k] of [["s-vol", "volume"], ["s-vfx", "vfx"], ["s-vamb", "vamb"], ["s-vmus", "vmus"]] as const) $(id).oninput = (e) => ((settings as any)[k] = +(e.target as HTMLInputElement).value);
-    el.querySelectorAll<HTMLElement>("[data-bind]").forEach((b) => (b.onclick = () => {
-      b.textContent = "press a key…";
-      const h = (ev: KeyboardEvent) => {
-        ev.preventDefault();
-        ev.stopPropagation();
-        if (ev.code !== "Escape") settings.keys[b.dataset.bind!] = ev.code;
-        saveSettings();
-        removeEventListener("keydown", h, true);
-        pauseTab("Settings");
-      };
-      addEventListener("keydown", h, true);
-    }));
-    $("s-keyreset").onclick = () => ((settings.keys = {}), saveSettings(), pauseTab("Settings"));
-    el.oninput = el.onchange = saveSettings;
-    if (p.mode === 1) {
-      const apply = () => {
-        const v = +$<HTMLInputElement>("s-clock").value;
-        $("s-clockv").textContent = `${v}×`;
-        call("set_clock", v, $<HTMLInputElement>("s-keep").checked);
-      };
-      $("s-clock").oninput = apply;
-      $("s-keep").onchange = apply;
-    }
-  } else if (tab === "Weather") {
-    weatherTab(el);
-  } else if (tab === "Controls") {
-    el.innerHTML = `<h2>Controls</h2><table class="keys">
-      <tr><td>Look around</td><td><b>Click the game view</b> to capture the mouse, then move the mouse. No capture? Drag with the mouse, or use <b>← → ↑ ↓</b></td></tr>
-      <tr><td>Move</td><td>W A S D · Shift sprint · Ctrl or C crouch</td></tr>
-      <tr><td>Use tool</td><td>Left mouse (or Space)</td></tr>
-      <tr><td>Adjust (nozzle, deck height…)</td><td>Mouse wheel / right mouse</td></tr>
-      <tr><td>Tools</td><td>Hold Tab for the tool wheel (move the mouse, release) · 1–9, 0 · H hands</td></tr>
-      <tr><td>Mower</td><td>Wheel: deck height notch · R: swap mower (at the garage or shed) · G: grass bag / mulching</td></tr>
-      <tr><td>Soil kit, spreader, aerator, seeds, saw…</td><td>Wheel cycles the mode (probe, meter, test strip…; fertiliser, seed, lime…)</td></tr>
-      <tr><td>Spade</td><td>Hold use to dig; wheel switches to backfill; E lifts out what you uncover</td></tr>
-      <tr><td>Camera (K or phone)</td><td>Wheel zoom · F focus · [ ] aperture · − = exposure · click/Space shoot · Esc back</td></tr>
-      <tr><td>Dog</td><td>B throws the ball</td></tr>
-      <tr><td>Washer</td><td>R attachment (wand / surface cleaner / lance) · G chemical · V swap washer unit</td></tr>
-      <tr><td>Inspect</td><td>F (with the washer: missed-spot heat map)</td></tr>
-      <tr><td>Interact</td><td>E (refuel, pick up debris, mail, empty the leaf bag…)</td></tr>
-      <tr><td>Watch / phone</td><td>Q hold · P phone</td></tr>
-      <tr><td>Photo</td><td>K</td></tr>
-      <tr><td>Pause</td><td>Esc</td></tr>
-      <tr><td>Gamepad</td><td>Sticks move/look · RT use · LB tools · RB/LT adjust · Y inspect · View phone · Start pause</td></tr></table>`;
-  }
-}
-async function weatherTab(el: HTMLElement) {
+    const rules = () => call("set_rules", -1, r.money, r.appeal, r.neglect, r.fines, r.auto_return);
+    const flag = (k: string, label: string, desc: string): Opt => ({ label, desc, bool: [() => r[k], (v) => ((r[k] = v), rules())] });
+    return [
+      { label: "Difficulty", desc: "Zen: no money, no fines, things decay at half speed. Homeowner: a budget, reminders, then fines. Hardcore: a tight budget and strict neighbours.", choice: [() => r.preset, (i) => call("set_rules", i, true, true, true, true, r.auto_return), ["Zen", "Homeowner", "Hardcore"]], redraw: true },
+      flag("money", "Money", "Wages, bills and prices. Off, and everything is free."),
+      flag("appeal", "Curb appeal", "The neighbours score how the place looks from the road."),
+      flag("neglect", "Neglect", "Left alone, things grow, rot, stain and break."),
+      flag("fines", "Fines and letters", "The council writes when things get bad, then it fines you."),
+      flag("auto_return", "Auto-return tools", "Tools you leave lying about go back to the shed on their own."),
+      ...(p.mode === 1
+        ? [
+            { label: "Clock speed", desc: "How fast time passes on the lot.", range: [() => p.clock, (v: number) => ((p.clock = v), call("set_clock", v, p.keep_running)), 1, 60, 0.5, (v: number) => `${v}×`] } as Opt,
+            { label: "Keep time running", desc: "The lot carries on living while the game is closed.", bool: [() => p.keep_running, (v: boolean) => ((p.keep_running = v), call("set_clock", p.clock, v))] } as Opt,
+          ]
+        : [{ label: "Clock", desc: "Realistic mode follows real time and real weather: the clock runs at 1.5× and keeps going while you are away.", info: "<b>1.5× · always on</b>" } as Opt]),
+    ];
+  } },
+  { name: "Graphics", rows: async () => [
+    { label: "Quality", desc: "Low suits integrated graphics. Ultra wants a strong graphics card.", choice: [() => settings.quality, (i) => call("set_quality", (settings.quality = i)), ["Low", "Medium", "High", "Ultra"]] },
+    { label: "Dynamic resolution", desc: "Steps the quality down when frames run long, and back up when there is headroom.", bool: [() => settings.dynres, (v) => ((settings.dynres = v), perf())] },
+    { label: "Frame cap", desc: "30 fps saves power on laptops.", choice: [() => Math.max(0, [30, 60, 0].indexOf(settings.cap)), (i) => ((settings.cap = [30, 60, 0][i]), perf()), ["30 fps", "60 fps", "Display rate"]] },
+    { label: "Field of view", desc: "How wide you see. Wider shows more of the lot; narrower feels closer.", range: [() => settings.fov, (v) => call("set_fov", (settings.fov = v)), 70, 110, 1, (v) => `${v}°`] },
+  ] },
+  { name: "Controls", rows: async () => [
+    { label: "Mouse sensitivity", desc: "How far the view turns for each movement of the mouse.", range: [() => settings.sens, (v) => (settings.sens = v), 0.0005, 0.006, 0.0005, (v) => String(Math.round(v / 0.0005))] },
+    { label: "Arrow-key turning", desc: "Turn speed for the arrow keys, for playing without the mouse.", range: [() => settings.turn, (v) => (settings.turn = v), 0.5, 5, 0.1, (v) => v.toFixed(1)] },
+    { label: "Invert look", desc: "Moving the mouse up looks down.", bool: [() => settings.invert, (v) => (settings.invert = v)] },
+    { label: "Toggle to use tools", desc: "Click once to start using a tool and again to stop, instead of holding the button.", bool: [() => settings.toggleUse, (v) => (settings.toggleUse = v)] },
+    { label: "Head bob", desc: "The view rises and falls with your steps.", bool: [() => settings.bob, (v) => call("set_access", (settings.bob = v), settings.cb)] },
+    { label: "Camera shake", desc: "Machines and storms shake the view.", bool: [() => settings.shake, (v) => (settings.shake = v)] },
+    { label: "Subtitles", desc: "Captions for sounds that matter: a dripping tap, a barking dog, the postman.", bool: [() => settings.subtitles, (v) => (settings.subtitles = v)] },
+    { label: "Colour-blind overlays", desc: "Heat maps and overlays in blue and orange instead of red and green.", bool: [() => settings.cb, (v) => call("set_access", settings.bob, (settings.cb = v))] },
+    "Keys",
+    ...ACTIONS.map(([c, n]): Opt => ({ label: n, desc: "Press Enter, then the new key. Esc cancels.", act: [() => (capturing === c ? "Press a key…" : keyName(settings.keys[c] || c)), () => rebind(c)] })),
+    { label: "Reset keys", desc: "Every key back to its default.", act: [() => "Reset", () => (settings.keys = {})], redraw: true },
+  ] },
+  { name: "Audio", rows: async () => ([["volume", "Master", "Everything at once."], ["vfx", "Effects", "Tools, machines, footsteps."], ["vamb", "Ambience", "Birds, wind, rain, the road."], ["vmus", "Music and radio", "The radio in the shed and the music on the menus."]] as const).map(([k, label, desc]): Opt => ({ label, desc, range: [() => settings[k], (v) => (settings[k] = v), 0, 1, 0.1, (v) => String(Math.round(v * 10))] })) },
+];
+
+const CHALLENGES: [string, string][] = [["Summer of drought", "Weeks of heat and no rain: hosepipe bans and a lawn fighting to stay green."], ["The big freeze", "Two weeks of hard frost with snow either side. Drain the taps."], ["Wet spring", "Rain, rain and more rain, then hail. Slugs love it."], ["Storm season", "Gales, then a hurricane. Tie down what you can."]];
+const newEv = { kind: 0, in: 1, days: 2, intensity: 0.7 };
+async function weatherState() {
   const p = JSON.parse(await call("phone"));
   const w = p.weather;
-  const realistic = p.mode === 0;
-  el.innerHTML = `<h2>Weather</h2>
-    ${realistic ? `<p class="worst">Realistic mode follows real weather. Adding events layers them on top and marks this save “modified”.</p>` : ""}
-    <h3>Events that can happen</h3><div id="w-en" class="grid"></div>
-    <h3>Challenge presets</h3><p id="w-pre"></p>
-    <h3>Scheduled events</h3><div id="w-list"></div>
-    <h3>Add an event</h3>
-    <p><select id="w-kind">${w.names.map((n: string, i: number) => `<option value="${i}">${esc(n)}</option>`).join("")}</select>
-      in <input id="w-in" type="number" min="0" max="365" value="1" style="width:4em"> days,
-      lasting <input id="w-days" type="number" min="0.1" max="60" step="0.5" value="2" style="width:4em"> days,
-      intensity <input id="w-int" type="range" min="0" max="1" step="0.05" value="0.7">
-      <button id="w-add">Add</button></p><p id="w-err" class="worst"></p>`;
   const apply = async (payload: string) => {
     const err = await call("set_weather_overrides", payload);
-    if (err) $("w-err").textContent = err;
-    else weatherTab(el);
+    if (err) help({ label: "That didn't work", desc: err });
   };
   const state = () => ({ enabled: w.enabled, events: w.events.map((e: any) => ({ kind: e.kind, start_day: e.start_day, days: e.days, intensity: e.intensity })) });
-  w.names.forEach((n: string, i: number) => {
-    const l = document.createElement("label");
-    l.innerHTML = `<input type="checkbox" ${w.enabled[i] ? "checked" : ""}> ${esc(n)}`;
-    l.querySelector("input")!.onchange = (e) => {
-      const s = state();
-      s.enabled[i] = (e.target as HTMLInputElement).checked;
-      apply(JSON.stringify(s));
-    };
-    $("w-en").append(l);
-  });
-  for (const name of ["Summer of drought", "The big freeze", "Wet spring", "Storm season"]) {
-    const b = document.createElement("button");
-    b.textContent = name;
-    b.onclick = () => confirm(`Replace the scheduled events with “${name}”?`) && apply(name);
-    $("w-pre").append(b, " ");
-  }
-  $("w-list").innerHTML = w.events.length ? "" : "<p class='muted'>None.</p>";
-  w.events.forEach((e: any, i: number) => {
-    const row = document.createElement("div");
-    row.className = "slot";
-    row.innerHTML = `<span>${esc(e.name)} from ${esc(e.date)} for ${e.days} days · intensity ${(e.intensity * 100).toFixed(0)}%</span>`;
-    const b = document.createElement("button");
-    b.textContent = "Remove";
-    b.onclick = () => {
-      const s = state();
-      s.events.splice(i, 1);
-      apply(JSON.stringify(s));
-    };
-    row.append(b);
-    $("w-list").append(row);
-  });
-  $("w-add").onclick = () => {
-    const s = state();
-    s.events.push({ kind: +$<HTMLSelectElement>("w-kind").value, start_day: w.today + +$<HTMLInputElement>("w-in").value, days: +$<HTMLInputElement>("w-days").value, intensity: +$<HTMLInputElement>("w-int").value });
-    apply(JSON.stringify(s));
-  };
+  return { p, w, apply, state };
 }
-$("cpsave").onclick = () => {
-  const label = prompt("Name this checkpoint (optional):", "") ?? "";
-  worker.postMessage({ t: "save", name: `cp-${Date.now()}.homestead`, label });
-};
+const WEATHER: Sec[] = [
+  { name: "Events", rows: async () => {
+    const { p, w, apply, state } = await weatherState();
+    return [
+      ...(p.mode === 0 ? [{ label: "Realistic mode", desc: "The sky follows the real forecast. Turning events off here changes that, and marks this save as modified.", info: "<b>Live weather</b>" } as Opt] : []),
+      ...w.names.map((n: string, i: number): Opt => ({ label: n, desc: `Whether ${n.toLowerCase()} can happen on the lot.`, bool: [() => w.enabled[i], (v) => ((w.enabled[i] = v), apply(JSON.stringify(state())))] })),
+    ];
+  } },
+  { name: "Schedule", rows: async () => {
+    const { w, apply, state } = await weatherState();
+    const add = () => {
+      const s = state();
+      s.events.push({ kind: newEv.kind, start_day: w.today + newEv.in, days: newEv.days, intensity: newEv.intensity });
+      return apply(JSON.stringify(s));
+    };
+    return [
+      "Coming up",
+      ...(w.events.length ? w.events.map((e: any, i: number): Opt => ({ label: `${e.name} · ${e.date}`, desc: `From ${e.date}, for ${e.days} days at ${pct(e.intensity)} intensity.`, act: [() => "Remove", () => { const s = state(); s.events.splice(i, 1); return apply(JSON.stringify(s)); }], redraw: true })) : [{ label: "Nothing scheduled", desc: "Add an event below, or start a challenge.", info: "" } as Opt]),
+      "New event",
+      { label: "Kind", desc: "What the sky does.", choice: [() => newEv.kind, (i) => (newEv.kind = i), w.names] },
+      { label: "Starts in", desc: "Days from today.", range: [() => newEv.in, (v) => (newEv.in = v), 0, 60, 1, (v) => (v ? `${v} d` : "Today")] },
+      { label: "Lasts", desc: "How long it goes on.", range: [() => newEv.days, (v) => (newEv.days = v), 0.5, 14, 0.5, (v) => `${v} d`] },
+      { label: "Intensity", desc: "From a light touch to the worst of it.", range: [() => newEv.intensity, (v) => (newEv.intensity = v), 0, 1, 0.05, pct] },
+      { label: "Add event", desc: "Puts it on the calendar.", act: [() => "Add", add], redraw: true },
+    ];
+  } },
+  { name: "Challenges", rows: async () => {
+    const { apply } = await weatherState();
+    let armed = "", started = "";
+    return CHALLENGES.map(([n, d]): Opt => ({ label: n, desc: `${d} Press twice: it replaces everything on the schedule.`, act: [() => (armed === n ? "Confirm" : started === n ? "Started ✓" : "Start"), () => (armed === n ? ((armed = ""), (started = n), apply(n)) : (armed = n))] }));
+  } },
+];
+
+async function controlRows(): Promise<(Opt | string)[]> {
+  const k = (...ks: string[]) => ks.map((x) => `<kbd>${x}</kbd>`).join("");
+  const rows: [string, string, string][] = [
+    ["Look", k("Mouse"), "Click the game view to capture the mouse, then move it. No capture? Drag, or use the arrow keys."],
+    ["Move", k("W", "A", "S", "D"), "Shift sprints, C or Ctrl crouches."],
+    ["Use tool", k("Click"), "Left mouse, or Space. Settings › Controls can make it a toggle."],
+    ["Adjust", k("Wheel"), "Nozzle, deck height, mode: whatever the tool in your hand can change. Right mouse works too."],
+    ["Tools", k("Tab"), "Hold Tab for the tool wheel, move the mouse, release. 1–9 and 0 pick directly, H puts them away."],
+    ["Interact", k("E"), "Refuel, pick up debris, fetch the post, empty the leaf bag…"],
+    ["Inspect", k("F"), "With the washer out, shows a heat map of missed spots."],
+    ["Washer", k("R", "G", "V"), "R swaps the attachment, G the chemical, V the washer unit."],
+    ["Mower", k("R", "G"), "R swaps the mower at the garage or shed, G the grass bag."],
+    ["Phone", k("P"), "Chores, weather, mail, the shop and the rest."],
+    ["Watch", k("Q"), "Hold for the time and the forecast."],
+    ["Camera", k("K"), "Wheel zooms, F focuses, click shoots."],
+    ["Dog", k("B"), "Throws the ball."],
+    ["Pause", k("Esc"), "This menu."],
+    ["Gamepad", k("RT", "LB", "Y"), "Sticks move and look, RT uses, LB cycles tools, Y inspects, Start pauses."],
+  ];
+  return rows.map(([label, info, desc]) => ({ label, info, desc }));
+}
+async function saveRows(): Promise<(Opt | string)[]> {
+  const img = (await thumbUrl(THUMB)) ?? "";
+  let saved = "";
+  const desc = "A snapshot of the lot as it is now. Come back to it any time from Checkpoints.";
+  return [
+    { label: "Name", desc, img, html: `<input id="cpname" placeholder="Optional" maxlength="40" autocomplete="off">` },
+    { label: "Save checkpoint", desc, img, act: [() => (saved ? "Saved ✓" : "Save"), () => {
+      if (saved) return;
+      const label = ($("cpname") as HTMLInputElement).value.trim();
+      const name = `cp-${Date.now()}.homestead`;
+      worker.postMessage({ t: "save", name, label });
+      readFile(THUMB).then((f) => f && writeFile(thumbOf(name), f)); // the photo taken when you paused
+      saved = name;
+    }] },
+  ];
+}
 document.addEventListener("visibilitychange", () => document.hidden && playing && worker.postMessage({ t: "save" }));
 addEventListener("pagehide", () => playing && worker.postMessage({ t: "save" }));
 
@@ -511,14 +781,26 @@ function mapped(code: string) {
   return code;
 }
 addEventListener("keydown", (ev) => {
-  if ((ev.target as HTMLElement).tagName === "INPUT" || (ev.target as HTMLElement).tagName === "SELECT") return;
+  if (((ev.target as HTMLElement).tagName === "INPUT" || (ev.target as HTMLElement).tagName === "SELECT") && ev.code !== "Escape") return; // typing; Esc still backs out
   const e = { code: mapped(ev.code), repeat: ev.repeat, preventDefault: () => ev.preventDefault() };
   if (e.code === "Escape") {
     if (revealOpen) return dismissReveal();
-    if (panels.isModal()) return panels.close();
+    if (!$("station").hidden) {
+      const cur = $("stnav").querySelector<HTMLElement>(".mi.cur"); // rows → the machine list → closed (the fridge has no list)
+      if (cur && (document.activeElement as HTMLElement)?.closest(".ppanel")) return cur.focus();
+      return closeStation();
+    }
     if (camOn) return closeCamera();
     if (phoneOpen) return phone.back();
     if (hud.building) return void call("build_select", "");
+    if (!$("checkpoints").hidden) return $("cpback").click(); // Esc steps back out of sub-screens and panels first
+    if (!$("newgame").hidden) return titleScreen();
+    if (paused && !$("pausebody").hidden) {
+      $("pausebody").hidden = true;
+      const cur = document.querySelector<HTMLElement>("#pausenav .mi.cur");
+      cur?.classList.remove("cur");
+      return cur?.focus({ preventScroll: true });
+    }
     if (paused) return resume();
     if (playing) return openPause();
     return;
@@ -720,8 +1002,8 @@ function drawHud() {
     $("lapsetxt").textContent = `Time passes… ${hud.date}`;
   }
   for (const e of hud.events) {
-    if (e === "UI:bench") { panels.bench(); continue; }
-    if (e === "UI:fridge") { panels.fridge(); continue; }
+    if (e === "UI:bench") { openBench(); continue; }
+    if (e === "UI:fridge") { openFridge(); continue; }
     if (e === "JOLT") { jolt(); continue; }
     if (e.startsWith("TOAST:")) { toast(e.slice(6)); continue; }
     if (e.startsWith("FIND:")) {
@@ -742,18 +1024,106 @@ function dismissReveal() {
 }
 $("revealok").onclick = dismissReveal;
 
-// ---------- panels (web/panels.ts): tool wheel, workbench, fridge, camera ----------
-const panels = makePanels({
-  call,
-  hud: () => hud,
-  toast: (m) => toast(m),
-  onModal: (open) => {
-    modalOpen = open;
-    if (open) unlock();
-    else lock();
-    updateLookHint();
-  },
-});
+// ---------- stations: the workbench and the fridge, in the pause menu's language ----------
+function setModal(open: boolean) {
+  modalOpen = open;
+  if (open) unlock();
+  else lock();
+  updateLookHint();
+}
+function closeStation() {
+  $("station").hidden = true;
+  $("stnav").querySelectorAll(".mi").forEach((x) => x.remove());
+  $("stnav").querySelector<HTMLElement>(".mbar")!.style.opacity = "0"; // the next station starts without a stale highlight
+  setModal(false);
+}
+const stInfo = (msg: string) => {
+  const el = $("stinfo");
+  el.textContent = msg;
+  el.classList.remove("flash");
+  void el.offsetWidth; // the result of what you just did, fading in
+  el.classList.add("flash");
+};
+const JOBS = ["Clean", "Replace", "Sharpen", "Top up", "Adjust"];
+async function openBench() {
+  setModal(true);
+  $("station").hidden = false;
+  $("stkick").textContent = "Workbench";
+  $("stinfo").textContent = "Every machine is parts. Worn parts cause the symptoms; fix them here.";
+  $("stfoot").textContent = "Homestead · Workbench";
+  const p = JSON.parse(await call("phone"));
+  const nav = $("stnav");
+  nav.querySelectorAll(".mi").forEach((x) => x.remove());
+  const status = (m: any) => (m.symptoms.length ? m.symptoms.join(" · ") : "Running fine");
+  p.machines.forEach((m: any, mi: number) => {
+    const b = document.createElement("button");
+    b.className = "mi";
+    b.innerHTML = `<b>${esc(m.name)}</b><span>${esc(status(m))}</span>`;
+    nav.insertBefore(b, nav.querySelector(".mbar"));
+    wireMi(b);
+    b.addEventListener("focus", () => machine(mi));
+    b.onclick = () => $("stbody").querySelector<HTMLElement>(".opt")?.focus();
+  });
+  if (!p.machines.length) return ($("stinfo").textContent = "Nothing to work on yet. Machines you buy turn up here.");
+  nav.querySelector<HTMLElement>(".mi")!.focus({ preventScroll: true });
+}
+/** One machine's parts: condition, and the jobs each part allows. */
+function machine(mi: number) {
+  const body = $("stbody");
+  body.hidden = false;
+  const nav = $("stnav");
+  nav.querySelectorAll(".mi").forEach((b, k) => b.classList.toggle("cur", k === mi));
+  const rows = async (): Promise<(Opt | string)[]> => {
+    const m = JSON.parse(await call("phone")).machines[mi];
+    nav.querySelectorAll(".mi span")[mi].textContent = m.symptoms.length ? m.symptoms.join(" · ") : "Running fine";
+    const sec = secsOf[0];
+    const engine = m.parts.some((x: any) => x[0] === "Spark plug"), fa = Math.round(m.fuel_age);
+    sec.sub = `${m.hours.toFixed(0)} hours${engine && fa > 0 ? ` · fuel ${fa} day${fa === 1 ? "" : "s"} old` : ""} · ${m.symptoms.length ? `<span class="warn">${m.symptoms.map(esc).join(" · ")}</span>` : "running fine"}`;
+    const out: (Opt | string)[] = ["Parts", ...m.parts.map(([name, cond, ops, price]: [string, number, number[], number], k: number): Opt => ({
+      label: name,
+      desc: `${Math.round(cond * 100)}% condition. ${cond < 0.3 ? "Worn out: this is likely behind the symptoms." : cond < 0.6 ? "Getting worn." : "In good shape."} ←/→ picks the job, Enter does it.`,
+      meter: cond,
+      pick: [ops.map((o) => `${JOBS[o]}${(o === 1 || o === 3) && price ? ` £${price}` : ""}`), async (i) => stInfo(await call("bench_op", mi, k, ops[i]))],
+      redraw: true,
+    }))];
+    if (engine) out.push("Fuel",
+      { label: "Fresh fuel", desc: "Drain the old petrol and fill up with fresh. Stale fuel makes engines hard to start.", act: [() => "Do it", async () => stInfo(await call("bench_misc", mi, "refuel"))], redraw: true },
+      { label: "Add stabiliser", desc: "Keeps the petrol fresh for months.", act: [() => "Do it", async () => stInfo(await call("bench_misc", mi, "stabiliser"))], redraw: true },
+      { label: "Winterise", desc: "Drain the tank and fog the engine before it is stored for the winter.", act: [() => "Do it", async () => stInfo(await call("bench_misc", mi, "drain"))], redraw: true });
+    return out;
+  };
+  const secsOf: Sec[] = [{ name: nav.querySelectorAll(".mi b")[mi].textContent!, rows }];
+  return panel(secsOf[0].name, secsOf, body);
+}
+const DRINK_HELP = ["Power tools, ladders, the ride-on and the car wait until morning.", "All the taste; you can still use the mower after.", "Cold and fizzy. Takes the edge off a hot day.", "Cools you right down.", "Cools you right down.", "A pick-me-up for an early start.", "Straight from the tap. The best thing on a hot day."];
+async function openFridge() {
+  setModal(true);
+  $("station").hidden = false;
+  $("stkick").textContent = "Fridge";
+  $("stinfo").textContent = "End the day with a cold one on the porch.";
+  $("stfoot").textContent = "Homestead · Fridge";
+  $("stnav").querySelectorAll(".mi").forEach((x) => x.remove());
+  const rows = async (): Promise<(Opt | string)[]> => {
+    const p = JSON.parse(await call("phone"));
+    const inv: Record<string, number> = Object.fromEntries(p.eco.inv);
+    return [["Beer", "beer"], ["Alcohol-free beer", "na_beer"], ["Soda", "soda"], ["Iced tea", "iced_tea"], ["Lemonade", "lemonade"], ["Coffee", "coffee"], ["Water", "water"]].map(([label, id], k): Opt => ({
+      label,
+      desc: DRINK_HELP[k],
+      act: [() => (id === "water" ? "Tap" : `${Math.floor(inv[id] ?? 0)} left`), async () => {
+        const msg = await call("drink", k);
+        closeStation();
+        toast(msg);
+      }],
+    }));
+  };
+  const body = $("stbody");
+  body.hidden = false;
+  await panel("Drinks", [{ name: "Drinks", rows }], body);
+  body.querySelector<HTMLElement>(".opt")?.focus();
+}
+
+// ---------- panels (web/panels.ts): tool wheel, camera ----------
+const panels = makePanels({ call, hud: () => hud });
 function openCamera() {
   camOn = true;
   worker.postMessage({ t: "freeze", on: true }); // time freezes while framing
@@ -802,7 +1172,15 @@ function download(url: string, name: string) {
 }
 
 // ---------- boot ----------
+async function purgeOldCheckpoints() {
+  if (localStorage.getItem("hs-cp-purged")) return;
+  const names: string[] = [];
+  for await (const n of (await opfs() as any).keys()) if (isCheckpoint(n) || /^cp-\d+\.jpg$/.test(n)) names.push(n);
+  for (const n of names) await removeFile(n);
+  localStorage.setItem("hs-cp-purged", "1");
+}
 (async () => {
+  await purgeOldCheckpoints();
   navigator.serviceWorker?.register("./sw.js").catch(() => {}); // offline play after the first visit
   const gpu = (navigator as any).gpu;
   const adapter = gpu && (await gpu.requestAdapter().catch(() => null));
@@ -826,8 +1204,12 @@ function download(url: string, name: string) {
     adjust: (n: number) => busAdd(2, n),
     save: () => worker.postMessage({ t: "save" }),
     photo: () => worker.postMessage({ t: "photo" }),
-    snap: () => new Promise<string>((r) => ((photoWaiter = r), worker.postMessage({ t: "photo" }))),
+    snap: () => new Promise<string>((r) => ((photoWaiter = (b) => {
+      const fr = new FileReader();
+      fr.onload = () => r(fr.result as string);
+      fr.readAsDataURL(b);
+    }), worker.postMessage({ t: "photo" }))),
     newGame: (opts: object) => startGame(null, JSON.stringify(opts), 0),
-    pause: openPause, resume,
+    pause: openPause, resume, bench: openBench, fridge: openFridge,
   };
 })();

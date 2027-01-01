@@ -99,9 +99,6 @@ impl Machine {
     pub fn part(&self, name: &str) -> f32 {
         self.parts.iter().find(|p| p.name == name).map_or(1.0, |p| p.cond)
     }
-    pub fn part_mut(&mut self, name: &str) -> Option<&mut Part> {
-        self.parts.iter_mut().find(|p| p.name == name)
-    }
     /// Wear from running for `hours`.
     pub fn run(&mut self, hours: f32) {
         self.hours += hours;

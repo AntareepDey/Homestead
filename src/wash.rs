@@ -1,6 +1,6 @@
 //! Pressure washing: washable surfaces and their grime, chemicals, runoff water flow,
 //! washer units, nozzles and accessories, and the hose.
-use crate::sim::{fbm, hash, Bx, BOXES};
+use crate::sim::{fbm, hash, Bx};
 use glam::{Vec2, Vec3, Vec3Swizzles};
 
 // ---------- surfaces ----------
@@ -754,13 +754,10 @@ impl Hose {
     }
 }
 
-pub fn solid_boxes() -> &'static [Bx] {
-    BOXES
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sim::BOXES;
     /// The baked model (web/assets/house.bin) has faces on every washable house wall, the garage door rectangle
     /// catches the wooden doors, and every interaction point and the spawn stay outside the house's collision.
     #[test]

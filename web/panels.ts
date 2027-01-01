@@ -1,23 +1,19 @@
-// In-world panels: the tool wheel (hold Tab), the workbench (part-graph repairs), the fridge, and the camera viewfinder.
+// In-world panels: the tool wheel (hold Tab) and the camera viewfinder.
 const esc = (s: unknown) => String(s ?? "").replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`);
 const ICONS = ["✋", "💦", "🌀", "❄️", "🧂", "🍂", "🚿", "🌾", "💨", "🧪", "⛏️", "🪮", "🌱", "✂️", "🪚"];
 const CSS = `
-#wheel { position: fixed; inset: 0; display: grid; place-items: center; pointer-events: none; z-index: 20; }
-#wheel .ring { position: relative; width: 460px; height: 460px; border-radius: 50%; background: radial-gradient(#0008 30%, #000b 31%, #000a 70%, #0000 71%); }
-#wheel .it { position: absolute; width: 74px; height: 74px; margin: -37px; border-radius: 50%; display: grid; place-items: center; text-align: center; font: 11px/1.1 system-ui; color: #fff; background: #ffffff18; transition: transform .08s, background .08s; }
-#wheel .it b { font-size: 26px; display: block; }
-#wheel .it.sel { background: #5a8a5acc; transform: scale(1.18); }
-#wheel .it.no { opacity: .35; }
-#wheel .mid { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); font: 600 15px system-ui; color: #fff; text-align: center; width: 160px; }
-.panel { position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); width: min(760px, 92vw); max-height: 84vh; overflow: auto; background: #1b1d1b; border: 1px solid #3a4a3a; border-radius: 14px; padding: 18px 22px; z-index: 15; box-shadow: 0 20px 60px #000c; }
-.panel h2 { margin: 0 0 10px; } .panel .close { position: absolute; right: 14px; top: 12px; }
-.panel .mach { border-top: 1px solid #2c362c; padding: 10px 0; }
-.panel .part { display: grid; grid-template-columns: 170px 1fr auto; gap: 10px; align-items: center; margin: 4px 0; }
-.panel .bar { height: 8px; border-radius: 4px; background: #333; overflow: hidden; } .panel .bar i { display: block; height: 100%; }
-.panel .sym { color: #f99; font-size: 13px; } .panel button { margin: 2px; padding: 3px 9px; font-size: 13px; }
-.panel .drinks { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
-.panel .drink { padding: 14px; border-radius: 12px; background: #263026; text-align: center; cursor: pointer; border: 1px solid #3a4a3a; }
-.panel .drink b { font-size: 34px; display: block; }
+#wheel { position: fixed; inset: 0; display: grid; place-items: center; pointer-events: none; z-index: 20; backdrop-filter: blur(6px) brightness(.8); }
+#wheel .ring { position: relative; width: 480px; height: 480px; }
+#wheel svg { overflow: visible; filter: drop-shadow(0 6px 18px #0008); }
+#wheel .seg path { fill: #ffffff26; stroke: #ffffff59; stroke-width: 1.2; stroke-linejoin: round; transition: fill .1s; }
+#wheel .seg { transition: transform .1s ease-out; }
+#wheel .seg text { font-size: 30px; text-anchor: middle; dominant-baseline: central; }
+#wheel .seg.no text { opacity: .35; }
+#wheel .seg.sel path { fill: url(#wsel); stroke: #fffc; stroke-width: 2; }
+#wheel .hole { fill: #0000001f; stroke: #ffffff40; stroke-width: 1.2; }
+#wheel .mid { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); width: 190px; text-align: center; color: #fff; text-shadow: 0 1px 3px #000a; }
+#wheel .mid b { display: block; font: 800 21px/1.1 system-ui; text-transform: uppercase; letter-spacing: .02em; }
+#wheel .mid span { display: block; margin-top: 4px; font: 600 11px system-ui; text-transform: uppercase; letter-spacing: .14em; opacity: .75; }
 #vf { position: fixed; inset: 0; z-index: 12; pointer-events: none; color: #fff; font: 13px system-ui; }
 #vf .frame { position: absolute; inset: 4% 6%; border: 1px solid #fff6; }
 #vf .grid { position: absolute; inset: 4% 6%; background: linear-gradient(90deg, transparent calc(33.3% - .5px), #fff3 calc(33.3% - .5px), #fff3 calc(33.3% + .5px), transparent calc(33.3% + .5px), transparent calc(66.6% - .5px), #fff3 calc(66.6% - .5px), #fff3 calc(66.6% + .5px), transparent calc(66.6% + .5px)), linear-gradient(transparent calc(33.3% - .5px), #fff3 calc(33.3% - .5px), #fff3 calc(33.3% + .5px), transparent calc(33.3% + .5px), transparent calc(66.6% - .5px), #fff3 calc(66.6% - .5px), #fff3 calc(66.6% + .5px), transparent calc(66.6% + .5px)); }
@@ -30,7 +26,7 @@ const CSS = `
 #vf .rec { color: #ff3b30; }
 `;
 
-type Deps = { call: (fn: string, ...a: any[]) => Promise<any>; hud: () => any; toast: (s: string) => void; onModal: (open: boolean) => void };
+type Deps = { call: (fn: string, ...a: any[]) => Promise<any>; hud: () => any };
 
 export function makePanels(d: Deps) {
   const st = document.createElement("style");
@@ -45,15 +41,30 @@ export function makePanels(d: Deps) {
   function openWheel() {
     const tools: [string, boolean][] = d.hud().tools ?? [];
     const cur = d.hud().tool_id ?? 0;
-    sel = cur;
     vx = vy = 0;
-    const n = tools.length;
-    wheel.innerHTML = `<div class="ring">${tools.map((t, i) => {
-      const a = (i / n) * Math.PI * 2 - Math.PI / 2;
-      return `<div class="it ${i === cur ? "sel" : ""} ${t[1] ? "" : "no"}" data-i="${i}" style="left:${230 + Math.cos(a) * 185}px;top:${230 + Math.sin(a) * 185}px"><span><b>${ICONS[i] ?? "•"}</b>${esc(t[0])}</span></div>`;
-    }).join("")}<div class="mid" id="wheelmid">${esc(tools[cur]?.[0] ?? "")}</div></div>`;
+    const n = tools.length, step = (Math.PI * 2) / n, gap = 0.025, C = 240, R0 = 118, R1 = 228;
+    const pt = (r: number, a: number) => `${(C + Math.cos(a) * r).toFixed(1)},${(C + Math.sin(a) * r).toFixed(1)}`;
+    wheel.innerHTML = `<div class="ring"><svg width="480" height="480"><defs><radialGradient id="wsel" gradientUnits="userSpaceOnUse" cx="${C}" cy="${C}" r="${R1}">
+      <stop offset=".5" stop-color="#8fd694" stop-opacity=".15"/><stop offset="1" stop-color="#8fd694" stop-opacity=".95"/></radialGradient></defs>
+      <circle class="hole" cx="${C}" cy="${C}" r="${R0 - 8}"/>${tools.map((t, i) => {
+      const a = i * step - Math.PI / 2, a0 = a - step / 2 + gap, a1 = a + step / 2 - gap;
+      return `<g class="seg ${t[1] ? "" : "no"}" style="--dx:${(Math.cos(a) * 12).toFixed(1)}px;--dy:${(Math.sin(a) * 12).toFixed(1)}px">
+        <path d="M${pt(R1, a0)}A${R1},${R1} 0 0 1 ${pt(R1, a1)}L${pt(R0, a1)}A${R0},${R0} 0 0 0 ${pt(R0, a0)}Z"/>
+        <text transform="translate(${pt((R0 + R1) / 2, a)})">${ICONS[i] ?? "•"}</text></g>`;
+    }).join("")}</svg><div class="mid" id="wheelmid"></div></div>`;
     wheel.hidden = false;
     wheelOpen = true;
+    pick(cur, tools);
+  }
+  /** Highlight tool `i`: pop its segment out and name it in the centre. */
+  function pick(i: number, tools: [string, boolean][]) {
+    sel = i;
+    wheel.querySelectorAll<SVGGElement>(".seg").forEach((el, k) => {
+      el.classList.toggle("sel", k === i);
+      el.style.transform = k === i ? "translate(var(--dx), var(--dy))" : "";
+    });
+    const sub = !tools[i]?.[1] ? "Not owned · Shop app" : i === 0 ? "Key 1 · H" : i < 10 ? `Key ${(i + 1) % 10}` : "Tool";
+    wheel.querySelector("#wheelmid")!.innerHTML = `<b>${esc(tools[i]?.[0] ?? "")}</b><span>${sub}</span>`;
   }
   function wheelMove(dx: number, dy: number) {
     if (!wheelOpen) return;
@@ -63,10 +74,7 @@ export function makePanels(d: Deps) {
     const tools: [string, boolean][] = d.hud().tools ?? [];
     const n = tools.length;
     const a = Math.atan2(vy, vx) + Math.PI / 2;
-    sel = ((Math.round((a / (Math.PI * 2)) * n) % n) + n) % n;
-    wheel.querySelectorAll(".it").forEach((el, i) => el.classList.toggle("sel", i === sel));
-    const mid = wheel.querySelector("#wheelmid");
-    if (mid) mid.textContent = `${tools[sel]?.[0] ?? ""}${tools[sel]?.[1] ? "" : " (not owned)"}`;
+    pick(((Math.round((a / (Math.PI * 2)) * n) % n) + n) % n, tools);
     const len = Math.hypot(vx, vy);
     if (len > 200) (vx *= 200 / len), (vy *= 200 / len);
   }
@@ -75,54 +83,6 @@ export function makePanels(d: Deps) {
     wheelOpen = false;
     wheel.hidden = true;
     return sel;
-  }
-
-  // ---------- modal panels ----------
-  const panel = document.createElement("div");
-  panel.className = "panel";
-  panel.hidden = true;
-  document.body.append(panel);
-  let modal = false;
-  function show(html: string) {
-    panel.innerHTML = `<button class="close">Close (Esc)</button>${html}`;
-    panel.hidden = false;
-    panel.querySelector<HTMLElement>(".close")!.onclick = close;
-    if (!modal) d.onModal((modal = true));
-  }
-  function close() {
-    panel.hidden = true;
-    if (modal) d.onModal((modal = false));
-  }
-  const OPS = ["Clean", "Replace", "Sharpen", "Top up", "Adjust"];
-  async function bench() {
-    const p = JSON.parse(await d.call("phone"));
-    const col = (c: number) => (c > 0.6 ? "#4cd964" : c > 0.3 ? "#ffcc00" : "#ff3b30");
-    show(`<h2>🔧 Workbench</h2><p class="muted">Every machine is parts with a condition; symptoms come from worn parts. Fix them here.</p>` +
-      p.machines.map((m: any, mi: number) => `<div class="mach"><b>${esc(m.name)}</b> <span class="muted">${m.hours.toFixed(0)} h${m.fuel_age > 0 && m.parts.some((x: any) => x[0] === "Spark plug") ? ` · fuel ${m.fuel_age.toFixed(0)} days old` : ""}</span>
-        ${m.symptoms.length ? `<div class="sym">⚠ ${m.symptoms.map(esc).join(" · ")}</div>` : `<div class="muted">Running fine.</div>`}
-        ${m.parts.map((pt: any, pi: number) => `<div class="part"><span>${esc(pt[0])}</span><span class="bar"><i style="width:${pt[1] * 100}%;background:${col(pt[1])}"></i></span><span>${pt[2].map((o: number) => `<button data-op="${mi},${pi},${o}">${OPS[o]}${o === 1 || o === 3 ? ` £${pt[3]}` : ""}</button>`).join("")}</span></div>`).join("")}
-        ${m.parts.some((x: any) => x[0] === "Spark plug") ? `<div><button data-misc="${mi},refuel">Fresh fuel</button><button data-misc="${mi},stabiliser">Add stabiliser</button><button data-misc="${mi},drain">Winterise (drain + fog)</button></div>` : ""}</div>`).join(""));
-    panel.querySelectorAll<HTMLElement>("[data-op]").forEach((b) => (b.onclick = async () => {
-      const [m, pt, o] = b.dataset.op!.split(",").map(Number);
-      d.toast(await d.call("bench_op", m, pt, o));
-      bench();
-    }));
-    panel.querySelectorAll<HTMLElement>("[data-misc]").forEach((b) => (b.onclick = async () => {
-      const [m, w] = b.dataset.misc!.split(",");
-      d.toast(await d.call("bench_misc", +m, w));
-      bench();
-    }));
-  }
-  const DRINKS: [string, string, string][] = [["🍺", "Beer", "beer"], ["🍻", "Alcohol-free beer", "na_beer"], ["🥤", "Soda", "soda"], ["🧋", "Iced tea", "iced_tea"], ["🍋", "Lemonade", "lemonade"], ["☕", "Coffee", "coffee"], ["💧", "Water", "water"]];
-  async function fridge() {
-    const p = JSON.parse(await d.call("phone"));
-    const inv: Record<string, number> = Object.fromEntries(p.eco.inv);
-    show(`<h2>🧊 Fridge</h2><p class="muted">End the day with a cold one on the porch. After a beer, power tools, ladders, the ride-on and the car wait until morning. Water and iced drinks clear the heat.</p>
-      <div class="drinks">${DRINKS.map((x, k) => `<div class="drink" data-k="${k}"><b>${x[0]}</b>${x[1]}<div class="muted">${x[2] === "water" ? "tap" : `${Math.floor(inv[x[2]] ?? 0)} left`}</div></div>`).join("")}</div>`);
-    panel.querySelectorAll<HTMLElement>("[data-k]").forEach((b) => (b.onclick = async () => {
-      d.toast(await d.call("drink", +b.dataset.k!));
-      close();
-    }));
   }
 
   // ---------- camera viewfinder ----------
@@ -190,7 +150,7 @@ export function makePanels(d: Deps) {
   }
   return {
     openWheel, wheelMove, closeWheel, isWheel: () => wheelOpen,
-    bench, fridge, close, isModal: () => modal,
+
     openCamera, closeCamera, camKey, camZoom, flash, cam,
   };
 }

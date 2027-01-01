@@ -46,8 +46,8 @@ async function listCheckpoints() {
 // web/phone.ts
 var esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`);
 var CSS = `
-#phone { position: fixed; right: 3.5%; bottom: 3%; height: min(86vh, 820px); aspect-ratio: 9 / 19.3; background: linear-gradient(145deg, #2b2d31, #0c0d0f 40%, #1b1c1f);
-  border-radius: 13% / 6.2%; padding: 11px; box-shadow: 0 30px 70px #000c, inset 0 0 0 2px #45474c, inset 0 0 0 4px #111; transform-origin: 80% 100%; animation: ph-in .28s cubic-bezier(.2,.9,.3,1.1);
+#phone { position: fixed; right: 3.5%; bottom: 4%; width: 354px; height: 760px; scale: var(--ps, 1); transform-origin: 100% 100%; background: linear-gradient(145deg, #2b2d31, #0c0d0f 40%, #1b1c1f);
+  border-radius: 13% / 6.2%; padding: 11px; box-shadow: 0 30px 70px #000c, inset 0 0 0 2px #45474c, inset 0 0 0 4px #111; animation: ph-in .28s cubic-bezier(.2,.9,.3,1.1);
   font: 14px/1.35 -apple-system, "SF Pro Text", "Segoe UI", system-ui, sans-serif; color: #fff; overflow: visible; }
 #phone.noanim, #phone.noanim .view { animation: none; }
 @keyframes ph-in { from { transform: translateY(40%) scale(.9) rotate(4deg); opacity: 0 } }
@@ -58,9 +58,9 @@ var CSS = `
 #phone .island::after { content: ""; position: absolute; right: 12px; top: 8px; width: 10px; height: 10px; border-radius: 50%; background: radial-gradient(#2a3b6b, #070a14 60%); }
 #phone .status { position: absolute; top: 0; left: 0; right: 0; height: 44px; display: flex; align-items: center; justify-content: space-between; padding: 6px 26px 0; z-index: 4; font-weight: 600; font-size: 14px; text-shadow: 0 1px 2px #0006; }
 #phone .status .r { display: flex; gap: 5px; align-items: center; }
-#phone .bat { width: 24px; height: 11px; border: 1.5px solid #fffc; border-radius: 3.5px; position: relative; padding: 1px; }
-#phone .bat::after { content: ""; position: absolute; right: -4px; top: 3px; width: 2px; height: 4px; background: #fffc; border-radius: 0 1px 1px 0; }
-#phone .bat i { display: block; height: 100%; background: #fff; border-radius: 1.5px; }
+#phone .bat { width: 24px; height: 11px; border: 1.5px solid currentColor; border-radius: 3.5px; position: relative; padding: 1px; }
+#phone .bat::after { content: ""; position: absolute; right: -4px; top: 3px; width: 2px; height: 4px; background: currentColor; border-radius: 0 1px 1px 0; }
+#phone .bat i { display: block; height: 100%; background: currentColor; border-radius: 1.5px; }
 #phone .home { position: absolute; inset: 44px 0 0; padding: 10px 16px 0; display: flex; flex-direction: column; }
 #phone .clockw { text-align: center; margin: 8px 0 12px; text-shadow: 0 2px 8px #0005; }
 #phone .clockw b { display: block; font-size: 64px; font-weight: 300; letter-spacing: -2px; line-height: 1; }
@@ -85,7 +85,7 @@ var CSS = `
 #phone .vh { display: flex; align-items: center; gap: 6px; padding: 4px 14px 8px; }
 #phone .vh button { background: none; border: 0; color: #0a84ff; font: 17px system-ui; padding: 2px 4px; cursor: pointer; }
 #phone .vh h2 { margin: 0; font-size: 26px; font-weight: 700; flex: 1; }
-#phone .vb { flex: 1; overflow-y: auto; overflow-x: hidden; padding: 0 14px 34px; }
+#phone .vb { flex: 1; overflow-y: auto; overflow-x: hidden; padding: 0 14px 44px; }
 #phone .pc { background: #fff; border-radius: 14px; padding: 12px 14px; margin-bottom: 12px; box-shadow: 0 1px 2px #0001; }
 #phone .view.dark .pc { background: #1c1c1e; }
 #phone .muted { color: #8e8e93; font-size: 12px; }
@@ -103,12 +103,26 @@ var CSS = `
 #phone .wx { background: linear-gradient(#3a7bd5, #5fa8e8); color: #fff; } #phone .wx.night { background: linear-gradient(#0f1c3f, #263a6b); } #phone .wx.rainy { background: linear-gradient(#4b5d73, #7b8ea3); }
 #phone .wx .pc { background: #ffffff26; color: #fff; backdrop-filter: blur(10px); } #phone .wx .muted { color: #ffffffb0; } #phone .wx .vh h2 { display: none; } #phone .wx .vh button { color: #fff; }
 #phone .range { flex: 1; height: 5px; border-radius: 3px; background: #ffffff33; position: relative; } #phone .range i { position: absolute; top: 0; bottom: 0; border-radius: 3px; background: linear-gradient(90deg, #8fd3fe, #ffd54f, #ff8a50); }
-#phone .cork { background: #b98a5a radial-gradient(#0001 1px, transparent 1px) 0 0 / 6px 6px; } #phone .note { background: #fff8b0; color: #333; padding: 14px; margin: 14px 6px; box-shadow: 2px 4px 8px #0004; font: 15px "Comic Sans MS", "Segoe Print", cursive; position: relative; }
+#phone .cork { background: #b98a5a radial-gradient(#0001 1px, transparent 1px) 0 0 / 6px 6px; } #phone .note { background: #fff8b0; color: #333; padding: 14px; margin: 14px 6px; box-shadow: 2px 4px 8px #0004; font: 14px/1.4 system-ui, sans-serif; position: relative; }
 #phone .note::before { content: "\uD83D\uDCCC"; position: absolute; top: -12px; left: 46%; font-size: 20px; }
 #phone .cal { display: grid; grid-template-columns: repeat(7, 1fr); gap: 2px; text-align: center; } #phone .cal div { padding: 6px 0; border-radius: 50%; aspect-ratio: 1; display: grid; place-items: center; font-size: 14px; position: relative; }
 #phone .cal .today { background: #ff3b30; color: #fff; font-weight: 600; } #phone .cal .ev::after { content: ""; position: absolute; bottom: 2px; width: 5px; height: 5px; border-radius: 50%; background: #ff9500; }
 #phone .ph { display: grid; grid-template-columns: repeat(3, 1fr); gap: 2px; } #phone .ph img { width: 100%; aspect-ratio: 1; object-fit: cover; cursor: pointer; }
 #phone .ring { display: block; margin: 4px auto 8px; }
+#phone .tabs { display: flex; gap: 6px; overflow-x: auto; margin: 0 -14px 12px; padding: 0 14px; }
+#phone .tabs button { flex: none; border: 0; border-radius: 999px; padding: 6px 14px; font: 600 13px system-ui; background: #e5e5ea; color: #111; cursor: pointer; }
+#phone .tabs button.on { background: #111; color: #fff; }
+#phone .view.dark .tabs button { background: #2c2c2e; color: #fff; }
+#phone .acts { display: flex; gap: 6px; margin-top: 8px; }
+#phone .acts button { flex: 1; border: 0; border-radius: 10px; padding: 7px 4px; font: 600 12px system-ui; background: #e9f2ff; color: #0a84ff; cursor: pointer; }
+#phone .acts button:hover { background: #d8e8ff; }
+#phone input[type=checkbox] { appearance: none; flex: none; width: 44px; height: 26px; margin: 0; padding: 0; border: 0; border-radius: 13px; background: #e5e5ea; position: relative; cursor: pointer; transition: background .2s; vertical-align: middle; }
+#phone input[type=checkbox]::after { content: ""; position: absolute; top: 2px; left: 2px; width: 22px; height: 22px; border-radius: 50%; background: #fff; box-shadow: 0 2px 4px #0003; transition: transform .2s; }
+#phone input[type=checkbox]:checked { background: #34c759; } #phone input[type=checkbox]:checked::after { transform: translateX(18px); }
+#phone .sel { font-size: 44px; font-weight: 200; border: 0; background: none; color: inherit; text-align: center; }
+#phone .sel option { color: #111; }
+#phone .banner { position: absolute; left: 10px; right: 10px; top: 46px; z-index: 8; padding: 12px 14px; border-radius: 18px; background: #f2f2f7f0; color: #111; backdrop-filter: blur(14px); box-shadow: 0 8px 24px #0004; font-size: 14px; animation: ph-ban 2.6s cubic-bezier(.33, 1, .68, 1) forwards; pointer-events: none; }
+@keyframes ph-ban { 0% { transform: translateY(-140%); } 12%, 85% { transform: none; opacity: 1; } 100% { transform: translateY(-140%); opacity: 0; } }
 #phone .flash { position: absolute; inset: 0; background: #fff; animation: ph-flash .4s forwards; z-index: 9; } @keyframes ph-flash { to { opacity: 0 } }
 `;
 var APPS = [
@@ -118,10 +132,8 @@ var APPS = [
   { id: "Calendar", ico: "\uD83D\uDCC5", bg: "linear-gradient(135deg,#fff,#e9e9ee)" },
   { id: "Photos", ico: "\uD83C\uDF3C", bg: "linear-gradient(135deg,#fff,#f1f1f4)" },
   { id: "Camera", ico: "\uD83D\uDCF7", bg: "linear-gradient(135deg,#8e8e93,#3a3a3c)" },
-  { id: "Neighbour", ico: "\uD83C\uDFE1", bg: "linear-gradient(135deg,#ff9f0a,#ff6a00)" },
   { id: "Memories", ico: "\uD83D\uDCCC", bg: "linear-gradient(135deg,#c69c6d,#8b5e34)" },
   { id: "Clock", ico: "⏰", bg: "linear-gradient(135deg,#1c1c1e,#000)" },
-  { id: "Log", ico: "\uD83D\uDCCB", bg: "linear-gradient(135deg,#af52de,#7d2ea8)" },
   { id: "Shop", ico: "\uD83D\uDED2", bg: "linear-gradient(135deg,#ff2d55,#c21844)" },
   { id: "Bank", ico: "\uD83D\uDCB7", bg: "linear-gradient(135deg,#30d158,#0f7a35)" },
   { id: "Garden", ico: "\uD83E\uDD55", bg: "linear-gradient(135deg,#a2d149,#4f8a1b)" },
@@ -166,6 +178,9 @@ function makePhone(d) {
   const style = document.createElement("style");
   style.textContent = CSS;
   document.head.append(style);
+  const fit = () => root.style.setProperty("--ps", String(Math.min(1, innerHeight * 0.88 / 782, innerWidth * 0.45 / 376)));
+  fit();
+  addEventListener("resize", fit);
   let open = false;
   let app = "Home";
   let data = null;
@@ -173,6 +188,7 @@ function makePhone(d) {
   let shopTab = "Tools";
   let photoView = null;
   const wallUrl = { url: "" };
+  const photoUrls = [];
   async function refresh() {
     data = JSON.parse(await d.call("phone"));
   }
@@ -229,6 +245,10 @@ function makePhone(d) {
   function view(title, inner, cls = "") {
     return `<div class="view ${cls}">${statusBar()}<div class="vh"><button data-back>‹ Back</button><h2>${esc(title)}</h2></div><div class="vb">${inner}</div></div>`;
   }
+  const ring = (v) => {
+    const s = Math.round(v), r = 22, c = 2 * Math.PI * r, col = s > 75 ? "#34c759" : s > 50 ? "#ff9f0a" : "#ff3b30";
+    return `<svg width="56" height="56" viewBox="0 0 56 56" style="flex:none"><circle cx="28" cy="28" r="${r}" fill="none" stroke="#e5e5ea" stroke-width="6"/><circle cx="28" cy="28" r="${r}" fill="none" stroke="${col}" stroke-width="6" stroke-linecap="round" stroke-dasharray="${c * s / 100} ${c}" transform="rotate(-90 28 28)"/><text x="28" y="33" text-anchor="middle" font-size="15" font-weight="700" fill="#111">${s}</text></svg>`;
+  };
   async function appView(a) {
     const p = data;
     if (a === "Chores") {
@@ -239,6 +259,7 @@ function makePhone(d) {
           <span class="txt" style="flex:1">${esc(c.text)}</span>${c.done ? `<span class="muted">${esc(c.done)}</span>` : ""}${c.custom || c.done ? `<button class="chk" data-del="${c.i}" title="Remove" style="border:0;color:#c7c7cc">✕</button>` : ""}</div>`).join("");
       return view("Chores", `
         ${all ? `<div class="pc" style="background:linear-gradient(135deg,#34c759,#30b0c7);color:#fff"><b style="font-size:18px">All done for today \uD83C\uDF89</b><div>The neighbours rate the place ${Math.round(p.curb)}/100.</div></div>` : ""}
+        <div class="pc" style="display:flex;align-items:center;gap:14px">${ring(p.curb)}<div><b>Curb appeal</b><div class="muted">How the neighbours see the place. Worst: ${p.items.slice(0, 3).map((x) => esc(x[0].toLowerCase())).join(", ")}</div></div></div>
         <div class="pc"><b>Today</b> <span class="muted">· ${done} of ${g.length} done</span><div class="prog"><i style="width:${g.length ? 100 * done / g.length : 0}%"></i></div>
           ${g.length ? rows(g) : `<p class="muted">Walk the lot and inspect things (F) — jobs you spot land here and tick themselves off when they're done.</p>`}</div>
         ${p.alerts.length ? `<div class="pc" style="background:#fff4e5"><b>⚠️ Heads-up</b>${p.alerts.map((x) => `<div>${esc(x)}</div>`).join("")}</div>` : ""}
@@ -266,13 +287,6 @@ function makePhone(d) {
       }
       return view("Inbox", p.mail.length ? `<div class="pc">${p.mail.map((m) => `<div class="row" data-mail="${m.i}" style="cursor:pointer"><span style="width:10px;color:#0a84ff">${m.read ? "" : "●"}</span><span style="flex:1"><b>${esc(m.from)}</b> <span class="muted" style="float:right">${esc(m.date)}</span><br>${m.read ? esc(m.subject) : `<b>${esc(m.subject)}</b>`}<br><span class="muted">${esc(m.body.slice(0, 60))}…</span></span></div>`).join("")}</div>` : `<p class="muted">No mail. The postman comes most mornings.</p>`);
     }
-    if (a === "Neighbour") {
-      const s = Math.round(p.curb), r = 52, c = 2 * Math.PI * r;
-      const col = s > 75 ? "#34c759" : s > 50 ? "#ff9f0a" : "#ff3b30";
-      return view("Neighbour's eye", `<div class="pc" style="text-align:center"><svg class="ring" width="140" height="140" viewBox="0 0 140 140"><circle cx="70" cy="70" r="${r}" fill="none" stroke="#e5e5ea" stroke-width="12"/><circle cx="70" cy="70" r="${r}" fill="none" stroke="${col}" stroke-width="12" stroke-linecap="round" stroke-dasharray="${c * s / 100} ${c}" transform="rotate(-90 70 70)"/><text x="70" y="80" text-anchor="middle" font-size="34" font-weight="700" fill="#111">${s}</text></svg>
-        <b>Curb appeal</b><div class="muted">Front yard counts 70%, back 30%</div></div>
-        <div class="pc">${p.items.map((x, i) => `<div class="row"><span style="flex:1;${i < 3 ? "color:#ff3b30" : ""}">${esc(x[0])}</span><span class="prog" style="width:90px"><i style="width:${Math.max(0, Math.min(100, x[1]))}%;${x[1] < 50 ? "background:#ff3b30" : ""}"></i></span><span style="width:30px;text-align:right">${Math.round(x[1])}</span></div>`).join("")}</div>`);
-    }
     if (a === "Memories") {
       const st = p.story;
       const goals = ["Grow the Hale tomato from the found seeds", "Replant Mary's 1960s rose bed", "Rebuild the 1920s glasshouse"];
@@ -293,8 +307,8 @@ function makePhone(d) {
         body = (p.eco.orders.length ? p.eco.orders.map((o) => `<div class="row"><span style="flex:1">${esc(o[0])} × ${o[1]}</span><span class="muted">arrives tomorrow morning</span></div>`).join("") : `<p class="muted">No orders on the way. Deliveries land on the driveway; walk up and press E.</p>`) + `<b>In the shed and pantry</b>` + p.eco.inv.map((x) => `<div class="row"><span style="flex:1">${esc(x[0])}</span><span>${(+x[1]).toFixed(x[1] % 1 ? 1 : 0)}</span></div>`).join("");
       else
         body = cat.items.filter((x) => x[2] === tab).map((x) => `<div class="row"><span style="flex:1">${esc(x[1])}${x[4] > 0 ? ` <span class="muted">(have ${(+x[4]).toFixed(x[4] % 1 ? 1 : 0)})</span>` : ""}</span><span>£${x[3].toFixed(2)}</span><button class="btn" data-buy="${x[0]}" style="padding:4px 10px">Buy</button></div>`).join("");
-      return view("Shop", `<div class="pc"><div style="display:flex;flex-wrap:wrap;gap:6px">${cats.map((c) => `<button class="btn" data-tab="${c}" style="padding:4px 10px;${c === tab ? "" : "background:#c7c7cc;color:#111"}">${c}</button>`).join("")}</div>
-        ${p.eco.on ? `<div class="muted" style="margin-top:6px">Balance £${p.eco.balance.toFixed(2)} · delivery £4.95</div>` : `<div class="muted" style="margin-top:6px">Zen: everything is free</div>`}</div><div class="pc">${body}</div>`);
+      return view("Shop", `<div class="tabs">${cats.map((c) => `<button data-tab="${c}" class="${c === tab ? "on" : ""}">${c}</button>`).join("")}</div>
+        <div class="muted" style="margin:-4px 2px 10px">${p.eco.on ? `Balance £${p.eco.balance.toFixed(2)} · delivery £4.95 · arrives tomorrow` : "Zen: everything is free"}</div><div class="pc">${body}</div>`);
     }
     if (a === "Bank") {
       const e = p.eco;
@@ -307,12 +321,12 @@ function makePhone(d) {
       const gh = g.gh;
       return view("Garden", `
         <div class="pc"><b>Greenhouse</b> ${gh.t.toFixed(1)}°C · humidity ${(gh.rh * 100).toFixed(0)}%${gh.mildew > 0.3 ? " · ⚠ mildew risk" : ""}${gh.broken_panes ? ` · ${gh.broken_panes} cracked panes` : ""}
-          <div><label><input type="checkbox" data-gh="vents" ${gh.vents ? "checked" : ""}> Vents open</label> <label><input type="checkbox" data-gh="heater" ${gh.heater ? "checked" : ""}> Heater</label> <label><input type="checkbox" data-gh="auto" ${gh.auto_vents ? "checked" : ""}> Auto vents</label></div></div>
+          ${[["vents", "Vents open", gh.vents], ["heater", "Heater", gh.heater], ["auto", "Auto vents", gh.auto_vents]].map(([k, t, on]) => `<label class="row" style="cursor:pointer"><span style="flex:1">${t}</span><input type="checkbox" data-gh="${k}" ${on ? "checked" : ""}></label>`).join("")}</div>
         <div class="pc"><b>Compost</b> ${g.compost.greens.toFixed(0)} kg greens · ${g.compost.browns.toFixed(0)} kg browns · ${g.compost.done.toFixed(0)} kg ready · ${g.compost.heat.toFixed(0)}°C
           <div class="muted">Aim for about two parts browns (leaves) to one part greens (clippings). Turn it at the bins (E).</div></div>
         ${g.beds.map((b) => `<div class="pc"><b>${esc(b.name)}</b> <span class="muted">soil ${(b.moist * 100).toFixed(0)}% · weeds ${(b.weeds * 100).toFixed(0)}%${b.mulch > 0.2 ? " · mulched" : ""}</span>
           ${b.plants.map((pl) => `<div class="row"><span style="flex:1">${esc(pl[0])}</span><span class="muted">${esc(pl[1])}${pl[2] >= 0.95 ? " · ripe!" : ""}${pl[4] ? [" ", " · aphids", " · slugs", " · caterpillars", " · birds", " · rabbits"][pl[4]] : ""}</span></div>`).join("") || `<div class="muted">Empty — plant with the seeds tool.</div>`}
-          <div><button class="btn" data-mulch="${b.i}" style="padding:3px 8px">Mulch</button> <button class="btn" data-comp="${b.i}" style="padding:3px 8px">Add compost</button> <button class="btn" data-net="${b.i}" style="padding:3px 8px">Net</button> <button class="btn" data-fence="${b.i}" style="padding:3px 8px">Rabbit fence</button></div></div>`).join("")}
+          <div class="acts"><button data-mulch="${b.i}">Mulch</button><button data-comp="${b.i}">Compost</button><button data-net="${b.i}">Net</button><button data-fence="${b.i}">Fence</button></div></div>`).join("")}
         ${g.sprinklers.length ? `<div class="pc"><b>Sprinkler timers</b>${g.sprinklers.map((sp) => `<div class="row">#${sp[0]} start <input type="number" min="0" max="23" value="${sp[1]}" data-sph="${sp[0]}" style="width:3.5em">:00 for <input type="number" min="0" max="240" value="${sp[2]}" data-spm="${sp[0]}" style="width:4em"> min <label><input type="checkbox" data-spon="${sp[0]}" ${sp[3] ? "checked" : ""}> on</label></div>`).join("")}<div class="muted">Water in the morning: evening watering breeds fungus.</div></div>` : ""}
         ${g.robot[0] ? `<div class="pc"><b>Robot mower</b> <button class="btn" data-robot style="padding:3px 8px">Start schedule (every other evening)</button></div>` : ""}
         <div class="pc"><b>Basket</b> ${g.produce.length ? g.produce.map((x) => `${x[1].toFixed(1)} kg ${esc(x[0])} (${(x[2] * 100).toFixed(0)}%)`).join(", ") + ` — sell at the stand by the road (E)` : `<span class="muted">empty</span>`}</div>
@@ -342,7 +356,7 @@ function makePhone(d) {
       const bar = (v, good) => `<div class="prog"><i style="width:${(good ? v : 1 - v) * 100}%"></i></div>`;
       return view(dg.name, `<div class="pc" style="text-align:center"><div style="font-size:64px">\uD83D\uDC15</div><b>${esc(dg.name)}</b> · ${esc(dg.breed)}<div class="muted">${esc(dg.state)} · ${esc(dg.mood)}</div></div>
         <div class="pc">Fed${bar(dg.hunger, false)}Water${bar(dg.thirst, false)}Energy${bar(dg.energy, true)}Bond${bar(dg.bond, true)}Clean${bar(dg.dirt, false)}</div>
-        <div class="pc"><button class="btn" data-ball>Throw the ball (B)</button><div class="muted" style="margin-top:6px">Bowls are by the back door (E). Bath: the hose on its gentle setting. A gravel potty area (Build) stops the yellow spots. If ${esc(dg.name)} paws at the lawn, something may be buried there.</div></div>`);
+        <div class="pc"><button class="btn" data-ball>Throw the ball (B)</button> <button class="btn" data-rename="${esc(dg.name)}">Rename</button><div class="muted" style="margin-top:6px">Bowls are by the back door (E). Bath: the hose on its gentle setting. A gravel potty area (Build) stops the yellow spots. If ${esc(dg.name)} paws at the lawn, something may be buried there.</div></div>`);
     }
     if (a === "Radio") {
       const [on, ch] = p.life.radio;
@@ -350,12 +364,9 @@ function makePhone(d) {
       return view("Radio", `<div class="pc" style="text-align:center"><div style="font-size:54px">\uD83D\uDCFB</div><b>${on ? esc(CH[ch]) : "Off"}</b><div class="muted">The bulletin reads the real forecast and warnings.</div></div>
         <div class="pc">${CH.map((c, k) => `<div class="row"><span style="flex:1">${esc(c)}</span><button class="btn" data-radio="${k}" style="padding:3px 10px">${on && ch === k ? "On air" : "Tune"}</button></div>`).join("")}<button class="btn" data-radio="-1" style="margin-top:8px;background:#8e8e93">Switch off</button></div>`, "dark");
     }
-    if (a === "Log") {
-      return view("Log", p.log.length ? `<div class="pc">${p.log.map((x) => `<div class="row"><span>${esc(x)}</span></div>`).join("")}</div>` : `<p class="muted">Quiet so far.</p>`);
-    }
     if (a === "Clock") {
       return view("Alarm", `<div class="pc" style="text-align:center"><div class="muted">WAKE ME AT</div>
-        <select id="ph-wake" style="font-size:44px;font-weight:200;border:0;background:none;text-align:center">${[4, 5, 6, 7, 8, 9, 10, 11].map((h) => `<option value="${h}" ${h === 6 ? "selected" : ""}>${String(h).padStart(2, "0")}:00</option>`).join("")}</select>
+        <select id="ph-wake" class="sel">${[4, 5, 6, 7, 8, 9, 10, 11].map((h) => `<option value="${h}" ${h === 6 ? "selected" : ""}>${String(h).padStart(2, "0")}:00</option>`).join("")}</select>
         <p><button class="btn" id="ph-sleep" style="width:100%">\uD83C\uDF19 Go to bed</button></p><p id="ph-sleepmsg" style="color:#ff3b30"></p>
         <div class="muted">You sleep in the house — stand at the front door. Time passes in a time-lapse and the lot keeps living: rain falls, grass grows, things get grubby.</div></div>`, "dark");
     }
@@ -376,13 +387,16 @@ function makePhone(d) {
       const cells = Array(lead).fill("<div></div>").concat(Array.from({ length: days }, (_, i) => `<div class="${i + 1 === dayNum ? "today" : ""} ${evDays.has(i + 1) ? "ev" : ""}">${i + 1}</div>`));
       return view(`${mon} ${yr}`, `<div class="pc"><div class="cal">${["M", "T", "W", "T", "F", "S", "S"].map((x) => `<div class="muted">${x}</div>`).join("")}${cells.join("")}</div></div>
         <div class="pc"><b>Coming up</b>${p.forecast.slice(0, 5).map((f, i) => `<div class="row"><span style="width:60px">${i ? esc(f.day) : "Today"}</span><span>${f.snow > 0.5 ? "\uD83C\uDF28️ Snow" : f.rain > 5 ? "\uD83C\uDF27️ Wet day" : f.gust > 60 ? "\uD83D\uDCA8 Gales" : f.tmax > 28 ? "\uD83D\uDD25 Hot" : f.tmin < 0 ? "❄️ Frost" : "\uD83D\uDE42 Fair"}</span><span class="muted" style="margin-left:auto">${Math.round(f.tmin)}–${Math.round(f.tmax)}°</span></div>`).join("")}
-        ${p.weather.events.map((e) => `<div class="row"><span style="width:60px">${esc(e.date)}</span><span>\uD83D\uDDD3️ ${esc(e.name)} · ${e.days} days</span></div>`).join("")}</div>`);
+        ${p.weather.events.filter((e) => e.start_day + e.days >= p.weather.today).map((e) => `<div class="row"><span style="width:60px">${esc(e.date)}</span><span>\uD83D\uDDD3️ ${esc(e.name)} · ${e.days} days</span></div>`).join("")}</div>
+        ${p.log.length ? `<div class="pc"><b>Recently</b>${p.log.slice(0, 12).map((x) => `<div class="row"><span>${esc(x)}</span></div>`).join("")}</div>` : ""}`);
     }
     if (a === "Photos") {
+      photoUrls.splice(0).forEach((u) => URL.revokeObjectURL(u));
+      const url = (f) => (photoUrls.push(URL.createObjectURL(new Blob([f], { type: "image/png" }))), photoUrls.at(-1));
       if (photoView) {
         const f = await readFile(photoView);
-        const url = f ? URL.createObjectURL(new Blob([f], { type: "image/png" })) : "";
-        return view("Photo", `<img src="${url}" style="width:100%;border-radius:12px"><p style="display:flex;gap:8px"><a class="btn" href="${url}" download="${esc(photoView)}" style="text-decoration:none;flex:1;text-align:center">Download</a><button class="btn" data-wall>Wallpaper</button><button class="btn" data-delphoto style="background:#ff3b30">Delete</button></p>`, "dark");
+        const src = f ? url(f) : "";
+        return view("Photo", `<img src="${src}" style="width:100%;border-radius:12px"><p style="display:flex;gap:8px"><a class="btn" href="${src}" download="${esc(photoView)}" style="text-decoration:none;flex:1;text-align:center">Download</a><button class="btn" data-wall>Wallpaper</button><button class="btn" data-delphoto style="background:#ff3b30">Delete</button></p>`, "dark");
       }
       const names = [];
       for await (const n of (await opfs()).keys())
@@ -393,7 +407,7 @@ function makePhone(d) {
       for (const n of names.slice(0, 60)) {
         const f = await readFile(n);
         if (f)
-          thumbs.push(`<img data-photo="${n}" src="${URL.createObjectURL(new Blob([f], { type: "image/png" }))}" alt="photo">`);
+          thumbs.push(`<img data-photo="${n}" src="${url(f)}" alt="photo">`);
       }
       return view("Photos", names.length ? `<div class="ph">${thumbs.join("")}</div><p class="muted" style="text-align:center">${names.length} photos</p>` : `<p class="muted">No photos yet. Open Camera, or press K any time.</p>`);
     }
@@ -432,9 +446,9 @@ function makePhone(d) {
     });
     const on = (sel, f) => root.querySelectorAll(sel).forEach((el) => el.onclick = async () => {
       const r = await f(el);
+      await render(false);
       if (typeof r === "string" && r)
-        d.toast(r);
-      render(false);
+        banner(r);
     });
     on("[data-tab]", (el) => void (shopTab = el.dataset.tab));
     on("[data-buy]", (el) => d.call("shop_order", el.dataset.buy, 1));
@@ -448,6 +462,11 @@ function makePhone(d) {
     on("[data-proj]", (el) => d.call("start_project", el.dataset.proj));
     on("[data-ref]", (el) => d.call("refinish", el.dataset.ref));
     on("[data-ball]", () => (d.call("throw_ball"), "Fetch!"));
+    on("[data-rename]", async (el) => {
+      const n = prompt("What's his name?", el.dataset.rename)?.trim();
+      if (n)
+        return d.call("rename_dog", n).then(() => `Good boy, ${n}!`);
+    });
     on("[data-radio]", (el) => {
       const k = +el.dataset.radio;
       d.call("set_radio", k >= 0, Math.max(k, 0));
@@ -457,7 +476,7 @@ function makePhone(d) {
       d.toast("Build mode: walk to the spot and left-click to place (wheel rotates, Esc cancels)");
       toggle(false);
     });
-    root.querySelectorAll("[data-gh]").forEach((el) => el.onchange = () => d.call("greenhouse", el.dataset.gh, el.checked));
+    root.querySelectorAll("[data-gh]").forEach((el) => el.onchange = async () => (await d.call("greenhouse", el.dataset.gh, el.checked), render(false)));
     const spr = (k) => d.call("sprinkler", +k, +root.querySelector(`[data-sph="${k}"]`).value, +root.querySelector(`[data-spm="${k}"]`).value, root.querySelector(`[data-spon="${k}"]`).checked);
     root.querySelectorAll("[data-sph],[data-spm],[data-spon]").forEach((el) => el.onchange = () => spr(el.dataset.sph ?? el.dataset.spm ?? el.dataset.spon));
     const sleep = root.querySelector("#ph-sleep");
@@ -498,7 +517,7 @@ function makePhone(d) {
       render();
     d.onOpenChange(open);
   }
-  setInterval(() => open && app !== "Photos" && !root.contains(document.activeElement) && render(false), 3000);
+  setInterval(() => open && app !== "Photos" && !root.querySelector("input:focus:not([type=checkbox]), select:focus") && render(false), 3000);
   return {
     toggle,
     back,
@@ -510,6 +529,13 @@ function makePhone(d) {
     },
     savedPhoto: () => toast()
   };
+  function banner(msg) {
+    const b = document.createElement("div");
+    b.className = "banner";
+    b.textContent = msg;
+    root.querySelector(".scr")?.append(b);
+    setTimeout(() => b.remove(), 2700);
+  }
   function toast() {
     if (!open)
       return;
@@ -523,22 +549,18 @@ function makePhone(d) {
 var esc2 = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`);
 var ICONS = ["✋", "\uD83D\uDCA6", "\uD83C\uDF00", "❄️", "\uD83E\uDDC2", "\uD83C\uDF42", "\uD83D\uDEBF", "\uD83C\uDF3E", "\uD83D\uDCA8", "\uD83E\uDDEA", "⛏️", "\uD83E\uDEAE", "\uD83C\uDF31", "✂️", "\uD83E\uDE9A"];
 var CSS2 = `
-#wheel { position: fixed; inset: 0; display: grid; place-items: center; pointer-events: none; z-index: 20; }
-#wheel .ring { position: relative; width: 460px; height: 460px; border-radius: 50%; background: radial-gradient(#0008 30%, #000b 31%, #000a 70%, #0000 71%); }
-#wheel .it { position: absolute; width: 74px; height: 74px; margin: -37px; border-radius: 50%; display: grid; place-items: center; text-align: center; font: 11px/1.1 system-ui; color: #fff; background: #ffffff18; transition: transform .08s, background .08s; }
-#wheel .it b { font-size: 26px; display: block; }
-#wheel .it.sel { background: #5a8a5acc; transform: scale(1.18); }
-#wheel .it.no { opacity: .35; }
-#wheel .mid { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); font: 600 15px system-ui; color: #fff; text-align: center; width: 160px; }
-.panel { position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); width: min(760px, 92vw); max-height: 84vh; overflow: auto; background: #1b1d1b; border: 1px solid #3a4a3a; border-radius: 14px; padding: 18px 22px; z-index: 15; box-shadow: 0 20px 60px #000c; }
-.panel h2 { margin: 0 0 10px; } .panel .close { position: absolute; right: 14px; top: 12px; }
-.panel .mach { border-top: 1px solid #2c362c; padding: 10px 0; }
-.panel .part { display: grid; grid-template-columns: 170px 1fr auto; gap: 10px; align-items: center; margin: 4px 0; }
-.panel .bar { height: 8px; border-radius: 4px; background: #333; overflow: hidden; } .panel .bar i { display: block; height: 100%; }
-.panel .sym { color: #f99; font-size: 13px; } .panel button { margin: 2px; padding: 3px 9px; font-size: 13px; }
-.panel .drinks { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
-.panel .drink { padding: 14px; border-radius: 12px; background: #263026; text-align: center; cursor: pointer; border: 1px solid #3a4a3a; }
-.panel .drink b { font-size: 34px; display: block; }
+#wheel { position: fixed; inset: 0; display: grid; place-items: center; pointer-events: none; z-index: 20; backdrop-filter: blur(6px) brightness(.8); }
+#wheel .ring { position: relative; width: 480px; height: 480px; }
+#wheel svg { overflow: visible; filter: drop-shadow(0 6px 18px #0008); }
+#wheel .seg path { fill: #ffffff26; stroke: #ffffff59; stroke-width: 1.2; stroke-linejoin: round; transition: fill .1s; }
+#wheel .seg { transition: transform .1s ease-out; }
+#wheel .seg text { font-size: 30px; text-anchor: middle; dominant-baseline: central; }
+#wheel .seg.no text { opacity: .35; }
+#wheel .seg.sel path { fill: url(#wsel); stroke: #fffc; stroke-width: 2; }
+#wheel .hole { fill: #0000001f; stroke: #ffffff40; stroke-width: 1.2; }
+#wheel .mid { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); width: 190px; text-align: center; color: #fff; text-shadow: 0 1px 3px #000a; }
+#wheel .mid b { display: block; font: 800 21px/1.1 system-ui; text-transform: uppercase; letter-spacing: .02em; }
+#wheel .mid span { display: block; margin-top: 4px; font: 600 11px system-ui; text-transform: uppercase; letter-spacing: .14em; opacity: .75; }
 #vf { position: fixed; inset: 0; z-index: 12; pointer-events: none; color: #fff; font: 13px system-ui; }
 #vf .frame { position: absolute; inset: 4% 6%; border: 1px solid #fff6; }
 #vf .grid { position: absolute; inset: 4% 6%; background: linear-gradient(90deg, transparent calc(33.3% - .5px), #fff3 calc(33.3% - .5px), #fff3 calc(33.3% + .5px), transparent calc(33.3% + .5px), transparent calc(66.6% - .5px), #fff3 calc(66.6% - .5px), #fff3 calc(66.6% + .5px), transparent calc(66.6% + .5px)), linear-gradient(transparent calc(33.3% - .5px), #fff3 calc(33.3% - .5px), #fff3 calc(33.3% + .5px), transparent calc(33.3% + .5px), transparent calc(66.6% - .5px), #fff3 calc(66.6% - .5px), #fff3 calc(66.6% + .5px), transparent calc(66.6% + .5px)); }
@@ -562,15 +584,29 @@ function makePanels(d) {
   function openWheel() {
     const tools = d.hud().tools ?? [];
     const cur = d.hud().tool_id ?? 0;
-    sel = cur;
     vx = vy = 0;
-    const n = tools.length;
-    wheel.innerHTML = `<div class="ring">${tools.map((t, i) => {
-      const a = i / n * Math.PI * 2 - Math.PI / 2;
-      return `<div class="it ${i === cur ? "sel" : ""} ${t[1] ? "" : "no"}" data-i="${i}" style="left:${230 + Math.cos(a) * 185}px;top:${230 + Math.sin(a) * 185}px"><span><b>${ICONS[i] ?? "•"}</b>${esc2(t[0])}</span></div>`;
-    }).join("")}<div class="mid" id="wheelmid">${esc2(tools[cur]?.[0] ?? "")}</div></div>`;
+    const n = tools.length, step = Math.PI * 2 / n, gap = 0.025, C = 240, R0 = 118, R1 = 228;
+    const pt = (r, a) => `${(C + Math.cos(a) * r).toFixed(1)},${(C + Math.sin(a) * r).toFixed(1)}`;
+    wheel.innerHTML = `<div class="ring"><svg width="480" height="480"><defs><radialGradient id="wsel" gradientUnits="userSpaceOnUse" cx="${C}" cy="${C}" r="${R1}">
+      <stop offset=".5" stop-color="#8fd694" stop-opacity=".15"/><stop offset="1" stop-color="#8fd694" stop-opacity=".95"/></radialGradient></defs>
+      <circle class="hole" cx="${C}" cy="${C}" r="${R0 - 8}"/>${tools.map((t, i) => {
+      const a = i * step - Math.PI / 2, a0 = a - step / 2 + gap, a1 = a + step / 2 - gap;
+      return `<g class="seg ${t[1] ? "" : "no"}" style="--dx:${(Math.cos(a) * 12).toFixed(1)}px;--dy:${(Math.sin(a) * 12).toFixed(1)}px">
+        <path d="M${pt(R1, a0)}A${R1},${R1} 0 0 1 ${pt(R1, a1)}L${pt(R0, a1)}A${R0},${R0} 0 0 0 ${pt(R0, a0)}Z"/>
+        <text transform="translate(${pt((R0 + R1) / 2, a)})">${ICONS[i] ?? "•"}</text></g>`;
+    }).join("")}</svg><div class="mid" id="wheelmid"></div></div>`;
     wheel.hidden = false;
     wheelOpen = true;
+    pick(cur, tools);
+  }
+  function pick(i, tools) {
+    sel = i;
+    wheel.querySelectorAll(".seg").forEach((el, k) => {
+      el.classList.toggle("sel", k === i);
+      el.style.transform = k === i ? "translate(var(--dx), var(--dy))" : "";
+    });
+    const sub = !tools[i]?.[1] ? "Not owned · Shop app" : i === 0 ? "Key 1 · H" : i < 10 ? `Key ${(i + 1) % 10}` : "Tool";
+    wheel.querySelector("#wheelmid").innerHTML = `<b>${esc2(tools[i]?.[0] ?? "")}</b><span>${sub}</span>`;
   }
   function wheelMove(dx, dy) {
     if (!wheelOpen)
@@ -582,11 +618,7 @@ function makePanels(d) {
     const tools = d.hud().tools ?? [];
     const n = tools.length;
     const a = Math.atan2(vy, vx) + Math.PI / 2;
-    sel = (Math.round(a / (Math.PI * 2) * n) % n + n) % n;
-    wheel.querySelectorAll(".it").forEach((el, i) => el.classList.toggle("sel", i === sel));
-    const mid = wheel.querySelector("#wheelmid");
-    if (mid)
-      mid.textContent = `${tools[sel]?.[0] ?? ""}${tools[sel]?.[1] ? "" : " (not owned)"}`;
+    pick((Math.round(a / (Math.PI * 2) * n) % n + n) % n, tools);
     const len = Math.hypot(vx, vy);
     if (len > 200)
       vx *= 200 / len, vy *= 200 / len;
@@ -595,53 +627,6 @@ function makePanels(d) {
     wheelOpen = false;
     wheel.hidden = true;
     return sel;
-  }
-  const panel = document.createElement("div");
-  panel.className = "panel";
-  panel.hidden = true;
-  document.body.append(panel);
-  let modal = false;
-  function show(html) {
-    panel.innerHTML = `<button class="close">Close (Esc)</button>${html}`;
-    panel.hidden = false;
-    panel.querySelector(".close").onclick = close;
-    if (!modal)
-      d.onModal(modal = true);
-  }
-  function close() {
-    panel.hidden = true;
-    if (modal)
-      d.onModal(modal = false);
-  }
-  const OPS = ["Clean", "Replace", "Sharpen", "Top up", "Adjust"];
-  async function bench() {
-    const p = JSON.parse(await d.call("phone"));
-    const col = (c) => c > 0.6 ? "#4cd964" : c > 0.3 ? "#ffcc00" : "#ff3b30";
-    show(`<h2>\uD83D\uDD27 Workbench</h2><p class="muted">Every machine is parts with a condition; symptoms come from worn parts. Fix them here.</p>` + p.machines.map((m, mi) => `<div class="mach"><b>${esc2(m.name)}</b> <span class="muted">${m.hours.toFixed(0)} h${m.fuel_age > 0 && m.parts.some((x) => x[0] === "Spark plug") ? ` · fuel ${m.fuel_age.toFixed(0)} days old` : ""}</span>
-        ${m.symptoms.length ? `<div class="sym">⚠ ${m.symptoms.map(esc2).join(" · ")}</div>` : `<div class="muted">Running fine.</div>`}
-        ${m.parts.map((pt, pi) => `<div class="part"><span>${esc2(pt[0])}</span><span class="bar"><i style="width:${pt[1] * 100}%;background:${col(pt[1])}"></i></span><span>${pt[2].map((o) => `<button data-op="${mi},${pi},${o}">${OPS[o]}${o === 1 || o === 3 ? ` £${pt[3]}` : ""}</button>`).join("")}</span></div>`).join("")}
-        ${m.parts.some((x) => x[0] === "Spark plug") ? `<div><button data-misc="${mi},refuel">Fresh fuel</button><button data-misc="${mi},stabiliser">Add stabiliser</button><button data-misc="${mi},drain">Winterise (drain + fog)</button></div>` : ""}</div>`).join(""));
-    panel.querySelectorAll("[data-op]").forEach((b) => b.onclick = async () => {
-      const [m, pt, o] = b.dataset.op.split(",").map(Number);
-      d.toast(await d.call("bench_op", m, pt, o));
-      bench();
-    });
-    panel.querySelectorAll("[data-misc]").forEach((b) => b.onclick = async () => {
-      const [m, w] = b.dataset.misc.split(",");
-      d.toast(await d.call("bench_misc", +m, w));
-      bench();
-    });
-  }
-  const DRINKS = [["\uD83C\uDF7A", "Beer", "beer"], ["\uD83C\uDF7B", "Alcohol-free beer", "na_beer"], ["\uD83E\uDD64", "Soda", "soda"], ["\uD83E\uDDCB", "Iced tea", "iced_tea"], ["\uD83C\uDF4B", "Lemonade", "lemonade"], ["☕", "Coffee", "coffee"], ["\uD83D\uDCA7", "Water", "water"]];
-  async function fridge() {
-    const p = JSON.parse(await d.call("phone"));
-    const inv = Object.fromEntries(p.eco.inv);
-    show(`<h2>\uD83E\uDDCA Fridge</h2><p class="muted">End the day with a cold one on the porch. After a beer, power tools, ladders, the ride-on and the car wait until morning. Water and iced drinks clear the heat.</p>
-      <div class="drinks">${DRINKS.map((x, k) => `<div class="drink" data-k="${k}"><b>${x[0]}</b>${x[1]}<div class="muted">${x[2] === "water" ? "tap" : `${Math.floor(inv[x[2]] ?? 0)} left`}</div></div>`).join("")}</div>`);
-    panel.querySelectorAll("[data-k]").forEach((b) => b.onclick = async () => {
-      d.toast(await d.call("drink", +b.dataset.k));
-      close();
-    });
   }
   const vf = document.createElement("div");
   vf.id = "vf";
@@ -717,10 +702,6 @@ function makePanels(d) {
     wheelMove,
     closeWheel,
     isWheel: () => wheelOpen,
-    bench,
-    fridge,
-    close,
-    isModal: () => modal,
     openCamera,
     closeCamera,
     camKey,
@@ -1025,8 +1006,52 @@ function makeAudio(getVol, subtitle) {
 // web/main.ts
 var $ = (id) => document.getElementById(id);
 var canvas = $("c");
-var show = (id) => document.querySelectorAll(".screen").forEach((s) => s.hidden = s.id !== id);
 var esc3 = (s) => String(s).replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`);
+var SLIDES = [
+  ["dusk", "The lot", "Two acres. It remembers everything."],
+  ["dog", "Head of security", "Works for belly rubs. Sheds on everything."],
+  ["wash", "The driveway", "Pressure makes perfect."],
+  ["car", "Sunday best", "Wash it. Wax it. Watch it rain."],
+  ["garden", "The back lawn", "Mow a third. Never more."],
+  ["winter", "January", "Grit the path before the freeze."],
+  ["night", "Lights out", "Tomorrow: the gutters."]
+];
+var SLIDE_MS = 7000;
+$("slides").innerHTML = SLIDES.map(([f], i) => `<div class="slide" style="background-image:url(./assets/intro/${f}.jpg);--kx:${i % 2 ? -1.6 : 1.6}%;--ky:${i % 3 ? 0.8 : -0.8}%"></div>`).join("");
+$("ticks").innerHTML = SLIDES.map(() => "<i></i>").join("");
+$("ticks").style.setProperty("--dur", `${SLIDE_MS}ms`);
+var slide = -1;
+var slideTimer = 0;
+function nextSlide() {
+  slide = (slide + 1) % SLIDES.length;
+  document.querySelectorAll("#slides .slide").forEach((el, i) => el.classList.toggle("on", i === slide));
+  document.querySelectorAll("#ticks i").forEach((el, i) => el.className = i === slide ? "on" : i < slide ? "done" : "");
+  const cap = $("slidecap");
+  cap.innerHTML = `<i>${String(slide + 1).padStart(2, "0")} — ${esc3(SLIDES[slide][1])}</i><b>${esc3(SLIDES[slide][2])}</b>`;
+  cap.classList.remove("in");
+  cap.offsetWidth;
+  cap.classList.add("in");
+}
+function show(id) {
+  document.querySelectorAll(".screen").forEach((s) => {
+    if (s.id === id)
+      return s.hidden = false, s.classList.remove("leaving");
+    if (s.hidden || s.classList.contains("leaving"))
+      return;
+    s.classList.add("leaving");
+    setTimeout(() => s.classList.contains("leaving") && (s.hidden = true, s.classList.remove("leaving")), s.id === "loading" ? 500 : 220);
+  });
+  const on = id !== null && id !== "unsupported";
+  $("intro").classList.toggle("off", !on);
+  if (on)
+    $("hud").hidden = true;
+  else if (playing)
+    $("hud").hidden = false;
+  if (on && !slideTimer)
+    nextSlide(), slideTimer = setInterval(nextSlide, SLIDE_MS);
+  if (!on)
+    clearInterval(slideTimer), slideTimer = 0;
+}
 var settings = { fov: 75, sens: 0.0025, invert: false, toggleUse: false, quality: 1, volume: 0.6, vfx: 1, vamb: 0.7, vmus: 0.6, turn: 2.2, subtitles: true, shake: true, bob: true, cb: false, dynres: false, cap: 60, keys: {}, ...JSON.parse(localStorage.getItem("hs-settings") || "{}") };
 var saveSettings = () => localStorage.setItem("hs-settings", JSON.stringify(settings));
 var shared = self.crossOriginIsolated && !location.search.includes("st");
@@ -1051,6 +1076,7 @@ var frameMs = 16;
 var engine = "";
 var dtLog = [];
 var photoWaiter = null;
+var onSaved = null;
 worker.onmessage = ({ data: m }) => {
   switch (m.t) {
     case "progress":
@@ -1080,13 +1106,12 @@ worker.onmessage = ({ data: m }) => {
     case "saved":
       if (m.name !== CURRENT)
         toast("Checkpoint saved.");
+      else
+        onSaved?.(), onSaved = null;
       break;
     case "photo":
       if (photoWaiter) {
-        const fr = new FileReader;
-        const r = photoWaiter;
-        fr.onload = () => r(fr.result);
-        fr.readAsDataURL(m.blob);
+        photoWaiter(m.blob);
         photoWaiter = null;
       } else {
         m.blob.arrayBuffer().then((b) => writeFile(`photo-${Date.now()}.png`, new Uint8Array(b))).then(() => (toast("\uD83D\uDCF7 Saved to Photos"), phone.savedPhoto()));
@@ -1115,20 +1140,72 @@ async function titleScreen() {
   playing = false;
   $("hud").hidden = true;
   const f = await readFile(CURRENT);
-  let info = "";
-  if (f) {
-    try {
-      const h = unpack(f).header;
-      info = `${esc3(h.date)} · ${esc3(h.place)} · ${h.mode === 0 ? "Realistic" : "Set"} mode`;
-    } catch {
-      info = "Unreadable save";
-    }
-  }
+  let h = null;
+  try {
+    h = f && unpack(f).header;
+  } catch {}
   $("continue").hidden = !f;
-  $("continueinfo").innerHTML = info;
+  $("continueinfo").textContent = h ? `${h.date} · ${h.place} · ${h.mode === 0 ? "Realistic" : "Set"} mode` : "Unreadable save";
   $("exportcur").hidden = !f;
+  $("engine").textContent = `${engine} engine`;
+  freeThumbs();
+  $("lastplay").hidden = !h;
+  if (h) {
+    $("lastimg").src = await thumbUrl(THUMB) ?? "./assets/intro/dusk.jpg";
+    $("lastplace").textContent = h.place;
+    $("lastwhen").textContent = `${h.date}${h.saved ? ` · played ${ago(h.saved)}` : ""}`;
+  }
   show("menu");
   (f ? $("continue") : $("newgamebtn")).focus();
+}
+var rtf = new Intl.RelativeTimeFormat(undefined, { numeric: "auto" });
+function ago(ms) {
+  const min = (ms - Date.now()) / 60000;
+  for (const [u, n] of [["day", 1440], ["hour", 60], ["minute", 1]])
+    if (Math.abs(min) >= n || u === "minute")
+      return rtf.format(Math.round(min / n), u);
+}
+var activeNav = () => [...document.querySelectorAll(".mlist")].find((n) => n.offsetParent && !n.closest(".leaving"));
+function stepMenu(dir) {
+  const nav = activeNav();
+  if (!nav)
+    return false;
+  const items = [...nav.querySelectorAll(".mi:not([hidden])")];
+  const i = items.indexOf(document.activeElement), n = items.length;
+  items[i < 0 ? dir > 0 ? 0 : n - 1 : (i + dir + n) % n].focus({ preventScroll: true });
+  return true;
+}
+addEventListener("keydown", (e) => {
+  if (e.code !== "ArrowUp" && e.code !== "ArrowDown" || document.activeElement?.closest(".ppanel"))
+    return;
+  if (stepMenu(e.code === "ArrowDown" ? 1 : -1))
+    e.preventDefault();
+});
+var navWheelT = 0;
+addEventListener("wheel", (e) => {
+  if (e.target.closest?.(".card, .ppanel, #phone") || Math.abs(e.deltaY) < 4)
+    return;
+  const now = performance.now();
+  if (now - navWheelT > 240 && stepMenu(Math.sign(e.deltaY)))
+    navWheelT = now;
+}, { passive: true });
+document.querySelectorAll(".mlist .mi").forEach((b) => wireMi(b));
+function wireMi(b) {
+  b.onpointermove = (e) => (e.movementX || e.movementY) && document.activeElement !== b && b.focus({ preventScroll: true });
+  b.onfocus = () => {
+    const nav = b.closest(".mlist");
+    const bar = nav.querySelector(".mbar");
+    bar.style.setProperty("--bh", `${b.offsetHeight - 20}px`);
+    bar.style.transform = `translateY(${b.offsetTop + 10}px)`;
+    bar.style.opacity = "1";
+    const d = nav.parentElement.querySelector(".mdesc");
+    if (!d)
+      return;
+    d.textContent = b.querySelector("span")?.textContent ?? "";
+    d.classList.remove("in");
+    d.offsetWidth;
+    d.classList.add("in");
+  };
 }
 $("continue").onclick = async () => {
   const f = await readFile(CURRENT);
@@ -1160,10 +1237,33 @@ $("importbtn").onclick = () => {
     if (await readFile(CURRENT) && !confirm("Replace your current homestead with the imported one?"))
       return;
     await writeFile(CURRENT, f);
+    await removeFile(THUMB);
     titleScreen();
   };
   i.click();
 };
+var THUMB = "game.jpg";
+var thumbOf = (save) => save.replace(/\.homestead$/, ".jpg");
+function grabThumb(name) {
+  return new Promise((done) => {
+    const t = setTimeout(() => (photoWaiter = () => {}, done()), 1000);
+    photoWaiter = async (b) => {
+      clearTimeout(t);
+      const bmp = await createImageBitmap(b);
+      const c = new OffscreenCanvas(640, Math.round(640 * bmp.height / bmp.width));
+      c.getContext("2d").drawImage(bmp, 0, 0, c.width, c.height);
+      await writeFile(name, new Uint8Array(await (await c.convertToBlob({ type: "image/jpeg", quality: 0.8 })).arrayBuffer()));
+      done();
+    };
+    worker.postMessage({ t: "photo" });
+  });
+}
+var urls = [];
+async function thumbUrl(name) {
+  const f = await readFile(name);
+  return f ? (urls.push(URL.createObjectURL(new Blob([f], { type: "image/jpeg" }))), urls.at(-1)) : null;
+}
+var freeThumbs = () => urls.splice(0).forEach((u) => URL.revokeObjectURL(u));
 var cpBack = "menu";
 async function checkpointsScreen(back) {
   cpBack = back;
@@ -1172,11 +1272,12 @@ async function checkpointsScreen(back) {
   show("checkpoints");
   const cps = await listCheckpoints();
   box.innerHTML = cps.length ? "" : "<p class='muted'>No checkpoints yet. Pause the game (Esc) and choose “Save checkpoint”.</p>";
+  freeThumbs();
   for (const c of cps) {
     const row = document.createElement("div");
-    row.className = "slot";
-    const when = c.header.saved ? new Date(c.header.saved).toLocaleString() : "";
-    row.innerHTML = `<span><b>${esc3(c.header.label || c.header.date)}</b><br><span class="muted">${esc3(c.header.date)} · saved ${esc3(when)}</span></span><span></span>`;
+    row.className = "cp";
+    const th = await thumbUrl(thumbOf(c.name));
+    row.innerHTML = `<div class="th" ${th ? `style="background-image:url(${th})"` : ""}></div><div class="meta"><b>${esc3(c.header.label || c.header.date)}</b><span>${esc3(c.header.date)} · ${esc3(c.header.place ?? "")}</span><span>Saved ${c.header.saved ? esc3(ago(c.header.saved) ?? "") : ""}</span></div><div class="act"></div>`;
     const btns = row.lastElementChild;
     const add = (label, fn) => {
       const b = document.createElement("button");
@@ -1193,12 +1294,12 @@ async function checkpointsScreen(back) {
     });
     add("Delete", async () => {
       if (confirm("Delete this checkpoint?"))
-        await removeFile(c.name), checkpointsScreen(back);
+        await removeFile(c.name), await removeFile(thumbOf(c.name)), checkpointsScreen(back);
     });
     box.append(row);
   }
 }
-$("cpback").onclick = () => cpBack === "pause" ? openPause("Checkpoints") : titleScreen();
+$("cpback").onclick = () => cpBack === "pause" ? openPause() : titleScreen();
 var form = $("ngform");
 var geo = null;
 form.addEventListener("change", () => {
@@ -1241,9 +1342,10 @@ form.onsubmit = async (e) => {
     const d = $("date").valueAsDate || new Date;
     opts = { seed, mode, preset: +$("preset").value, lat: null, lon: null, city: "", start_min: d.getTime() / 60000 };
   }
-  pendingSetup = { dog: $("dogname").value || "Biscuit", breed: +$("breed").value, preset: +$("difficulty").value };
+  pendingSetup = { dog: $("dogname").value.trim() || "Biscuit", preset: +form.elements.namedItem("difficulty").value };
   for (const c of await listCheckpoints())
-    await removeFile(c.name);
+    await removeFile(c.name), await removeFile(thumbOf(c.name));
+  await removeFile(THUMB);
   startGame(null, JSON.stringify(opts), 0);
 };
 async function loadSave(f, catchUp = true) {
@@ -1270,7 +1372,7 @@ function enterGame() {
   if (pendingSetup) {
     const s = pendingSetup;
     pendingSetup = null;
-    call("adopt_dog", s.dog, s.breed);
+    call("adopt_dog", s.dog);
     call("set_rules", s.preset, true, true, true, true, false);
   }
   show(null);
@@ -1317,18 +1419,24 @@ function updateLookHint() {
   $("lookhint").textContent = lockFailed ? "Drag with the mouse (or use the arrow keys) to look around · Esc pauses" : "Click to look around · then move the mouse to turn · Esc pauses";
 }
 canvas.addEventListener("click", () => lock());
-var PAUSE_TABS = ["Resume", "Settings", "Weather", "Checkpoints", "Controls", "Quit to title"];
-function openPause(tab = "Settings") {
+document.querySelectorAll("#pausenav .mi").forEach((b) => b.onclick = () => pauseTab(b.dataset.tab));
+function openPause(tab) {
   if (!playing)
     return;
   if (phoneOpen)
     togglePhone();
+  if (!paused)
+    grabThumb(THUMB).then(() => paused && worker.postMessage({ t: "pause", on: true }));
   paused = true;
-  worker.postMessage({ t: "pause", on: true });
   unlock();
   show(null);
   $("pause").hidden = false;
-  pauseTab(tab);
+  $("pinfo").textContent = [hud.date, hud.temp != null && `${Math.round(hud.temp)}°C`, hud.money_on && `£${(+hud.money).toFixed(0)}`].filter(Boolean).join(" · ");
+  $("pausebody").hidden = true;
+  document.querySelectorAll("#pausenav .mi").forEach((b) => b.classList.remove("cur"));
+  if (tab)
+    pauseTab(tab);
+  document.querySelector(`#pausenav .mi[data-tab="${tab ?? "Resume"}"]`).focus({ preventScroll: true });
   updateLookHint();
 }
 function resume() {
@@ -1342,188 +1450,345 @@ async function pauseTab(tab) {
   if (tab === "Resume")
     return resume();
   if (tab === "Quit to title") {
-    worker.postMessage({ t: "save" });
     $("pause").hidden = true;
     paused = false;
+    await new Promise((r) => (onSaved = r, setTimeout(r, 3000), worker.postMessage({ t: "save" })));
     return titleScreen();
   }
   if (tab === "Checkpoints") {
     $("pause").hidden = true;
     return checkpointsScreen("pause");
   }
-  $("pausetabs").innerHTML = "";
-  for (const name of PAUSE_TABS) {
-    const b = document.createElement("button");
-    b.textContent = name;
-    b.setAttribute("aria-selected", String(name === tab));
-    b.onclick = () => pauseTab(name);
-    $("pausetabs").append(b);
-  }
+  document.querySelectorAll("#pausenav .mi").forEach((b) => b.classList.toggle("cur", b.dataset.tab === tab));
   const el = $("pausebody");
-  if (tab === "Settings") {
+  if (el.hidden || el.dataset.tab !== tab) {
+    el.hidden = false;
+    el.style.animation = "none";
+    el.offsetWidth;
+    el.style.animation = "";
+  }
+  el.dataset.tab = tab;
+  if (tab === "Save")
+    return panel("Save checkpoint", [{ name: "Save", rows: saveRows }]);
+  if (tab === "Settings")
+    return panel("Settings", SETTINGS);
+  if (tab === "Weather")
+    return panel("Weather", WEATHER);
+  if (tab === "Controls")
+    return panel("Controls", [{ name: "Controls", rows: controlRows }]);
+}
+var secOf = {};
+var cycleSec = (_d) => {};
+async function panel(title, secs, el = $("pausebody")) {
+  if (!secs.some((s) => s.name === secOf[title]))
+    secOf[title] = secs[0].name;
+  el.innerHTML = `${secs.length > 1 ? `<nav class="ptabs">${secs.map((s) => `<button data-sec="${esc3(s.name)}">${esc3(s.name)}</button>`).join("")}<i class="tline"></i></nav>` : ""}
+    <h2></h2><p class="psub" hidden></p><div class="pgrid"><div class="prows"></div><aside class="phelp" aria-live="polite"></aside></div>`;
+  const tabs = [...el.querySelectorAll(".ptabs button")];
+  const rowsEl = el.querySelector(".prows");
+  const draw = async (keep = false) => {
+    const sec = secs.find((s) => s.name === secOf[title]);
+    tabs.forEach((t) => t.classList.toggle("on", t.dataset.sec === sec.name));
+    const on = tabs.find((t) => t.classList.contains("on"));
+    if (on)
+      el.querySelector(".tline").style.transform = `translateX(${on.offsetLeft}px) scaleX(${on.offsetWidth / 100})`;
+    el.querySelector("h2").textContent = secs.length > 1 ? sec.name : title;
+    const idx = keep ? [...rowsEl.querySelectorAll(".opt")].indexOf(document.activeElement) : -1;
+    const opts = await sec.rows();
+    const sub = el.querySelector(".psub");
+    sub.hidden = !sec.sub;
+    sub.innerHTML = sec.sub ?? "";
+    rowsEl.replaceChildren(...opts.map((o) => typeof o === "string" ? Object.assign(document.createElement("div"), { className: "pgroup", textContent: o }) : optRow(o, () => draw(true))));
+    const rows = rowsEl.querySelectorAll(".opt");
+    if (idx >= 0)
+      return rows[Math.min(idx, rows.length - 1)]?.focus({ preventScroll: true });
+    rowsEl.classList.remove("in");
+    rowsEl.offsetWidth;
+    rowsEl.classList.add("in");
+    help(opts.find((o) => typeof o !== "string") ?? null);
+    if (el.contains(document.activeElement))
+      rows[0]?.focus({ preventScroll: true });
+  };
+  tabs.forEach((t) => t.onclick = () => (secOf[title] = t.dataset.sec, draw()));
+  cycleSec = (d) => {
+    if (secs.length < 2)
+      return;
+    const i = secs.findIndex((s) => s.name === secOf[title]);
+    secOf[title] = secs[(i + d + secs.length) % secs.length].name;
+    draw();
+  };
+  await draw();
+}
+function help(o) {
+  const h = document.querySelector(".ov:not([hidden]) .phelp");
+  if (!h)
+    return;
+  h.innerHTML = o ? `<b>${esc3(o.label)}</b>${o.desc ? `<p>${esc3(o.desc)}</p>` : ""}${o.img ? `<img src="${o.img}" alt="">` : ""}` : "";
+  h.classList.remove("in");
+  h.offsetWidth;
+  h.classList.add("in");
+}
+var pickSel = new Map;
+var chev = (c) => `<span class="ch">${c}</span>`;
+function optRow(o, redraw) {
+  const r = document.createElement("div");
+  r.className = "opt";
+  r.tabIndex = 0;
+  r.innerHTML = `<span class="l">${esc3(o.label)}</span><span class="v"></span>`;
+  const v = r.querySelector(".v");
+  const meter = o.meter == null ? "" : `<span class="bar cond"><i style="transform:scaleX(${o.meter});background:${o.meter > 0.6 ? "#4cd964" : o.meter > 0.3 ? "#ffcc00" : "#ff3b30"}"></i></span><b class="num">${Math.round(o.meter * 100)}%</b>`;
+  const paint = () => {
+    if (o.pick)
+      v.innerHTML = `${meter}${chev("‹")}<b>${esc3(o.pick[0][pickSel.get(o.label) ?? 0] ?? "")}</b>${chev("›")}`;
+    else if (o.bool)
+      v.innerHTML = `${chev("‹")}<b>${o.bool[0]() ? "On" : "Off"}</b>${chev("›")}`;
+    else if (o.choice)
+      v.innerHTML = `${chev("‹")}<b>${esc3(o.choice[2][o.choice[0]()] ?? "")}</b>${chev("›")}`;
+    else if (o.range) {
+      const [g, , lo, hi, , f] = o.range;
+      v.innerHTML = `<span class="bar"><i style="transform:scaleX(${(g() - lo) / (hi - lo)})"></i></span><b class="num">${esc3(f(g()))}</b>`;
+    } else if (o.act)
+      v.innerHTML = `<b>${esc3(o.act[0]())}</b>${chev("›")}`;
+    else if (o.info != null)
+      v.innerHTML = o.info;
+  };
+  if (o.html != null)
+    v.innerHTML = o.html;
+  const done = async (p) => {
+    await p;
+    paint();
+    saveSettings();
+    if (o.redraw)
+      redraw();
+  };
+  const step = (d) => {
+    if (o.pick)
+      return pickSel.set(o.label, ((pickSel.get(o.label) ?? 0) + d + o.pick[0].length) % o.pick[0].length), paint();
+    if (o.bool)
+      return done(o.bool[1](!o.bool[0]()));
+    if (o.choice)
+      return done(o.choice[1]((o.choice[0]() + d + o.choice[2].length) % o.choice[2].length));
+    if (o.range) {
+      const [g, s, lo, hi, st] = o.range;
+      return done(s(Math.min(hi, Math.max(lo, +(g() + d * st).toFixed(4)))));
+    }
+  };
+  const press = () => {
+    if (o.pick)
+      return done(o.pick[1](pickSel.get(o.label) ?? 0));
+    if (o.act) {
+      const p = o.act[1]();
+      paint();
+      return done(p);
+    }
+    if (o.html != null)
+      return r.querySelector("input")?.focus();
+    if (!o.range)
+      step(1);
+  };
+  const setFrom = (e, bar) => {
+    const [, s, lo, hi, st] = o.range;
+    const f = Math.min(1, Math.max(0, (e.clientX - bar.getBoundingClientRect().left) / bar.offsetWidth));
+    done(s(+(lo + Math.round(f * (hi - lo) / st) * st).toFixed(4)));
+  };
+  r.onkeydown = (e) => {
+    if (e.target.tagName === "INPUT")
+      return e.code === "Enter" && (e.preventDefault(), r.nextElementSibling?.press?.());
+    if (e.code === "ArrowLeft" || e.code === "ArrowRight")
+      return e.preventDefault(), step(e.code === "ArrowLeft" ? -1 : 1);
+    if (e.code === "Enter" || e.code === "Space")
+      return e.preventDefault(), press();
+  };
+  r.onpointerdown = (e) => {
+    const t = e.target;
+    const bar = t.closest(".bar");
+    if (bar) {
+      bar.setPointerCapture(e.pointerId);
+      bar.onpointermove = (m) => m.buttons && setFrom(m, bar);
+      return setFrom(e, bar);
+    }
+    if (t.closest(".ch"))
+      return step(t.textContent === "‹" ? -1 : 1);
+    if (t.tagName !== "INPUT")
+      press();
+  };
+  r.onpointermove = (e) => (e.movementX || e.movementY) && !r.contains(document.activeElement) && r.focus({ preventScroll: true });
+  r.onfocus = () => help(o);
+  r.press = press;
+  paint();
+  return r;
+}
+var openOv = () => document.querySelector(".ov:not([hidden])");
+addEventListener("keydown", (e) => {
+  const ov = openOv();
+  if (!ov)
+    return;
+  const body = ov.querySelector(".ppanel");
+  const a = document.activeElement;
+  if (a?.closest(".ppanel")) {
+    if (a.tagName === "INPUT" && e.code !== "ArrowUp" && e.code !== "ArrowDown")
+      return;
+    if (e.code === "KeyQ" || e.code === "KeyE")
+      return cycleSec(e.code === "KeyQ" ? -1 : 1);
+    if (e.code !== "ArrowUp" && e.code !== "ArrowDown")
+      return;
+    e.preventDefault();
+    const rows = [...body.querySelectorAll(".opt")];
+    const i = rows.findIndex((r) => r.contains(a));
+    rows[Math.min(rows.length - 1, Math.max(0, i + (e.code === "ArrowDown" ? 1 : -1)))]?.focus();
+  } else if (a?.closest(".mlist") && e.code === "ArrowRight" && !body.hidden) {
+    body.querySelector(".opt")?.focus();
+  }
+});
+document.querySelectorAll(".ov").forEach((ov) => ov.addEventListener("focusin", () => {
+  const inPanel = !!document.activeElement.closest(".ppanel");
+  ov.querySelector(".hints").innerHTML = inPanel ? `<span><kbd>↑</kbd><kbd>↓</kbd> Move</span><span><kbd>←</kbd><kbd>→</kbd> Adjust</span>${ov.querySelector(".ptabs") ? "<span><kbd>Q</kbd><kbd>E</kbd> Section</span>" : ""}<span><kbd>Esc</kbd> Back</span>` : `<span><kbd>↑</kbd><kbd>↓</kbd> Move</span><span><kbd>${ov.id === "station" ? "→" : "Enter"}</kbd> Select</span><span><kbd>Esc</kbd> ${ov.dataset.esc}</span>`;
+}));
+var pct = (v) => `${Math.round(v * 100)}%`;
+var keyName = (c) => c.replace(/^Key|^Digit/, "").replace(/^(Shift|Control|Alt)(Left|Right)$/, "$1").replace("Control", "Ctrl");
+var ACTIONS = [["KeyW", "Forward"], ["KeyS", "Back"], ["KeyA", "Left"], ["KeyD", "Right"], ["KeyE", "Interact"], ["KeyF", "Inspect"], ["KeyP", "Phone"], ["KeyQ", "Watch"], ["KeyR", "Attachment / swap mower"], ["KeyG", "Chemical / grass bag"], ["KeyV", "Washer unit"], ["KeyK", "Camera"], ["ShiftLeft", "Sprint"], ["ControlLeft", "Crouch"], ["KeyB", "Throw the dog's ball"]];
+var capturing = "";
+var rebind = (code) => new Promise((res) => {
+  capturing = code;
+  const h = (ev) => {
+    ev.preventDefault();
+    ev.stopPropagation();
+    if (ev.code !== "Escape")
+      settings.keys[code] = ev.code;
+    capturing = "";
+    removeEventListener("keydown", h, true);
+    res();
+  };
+  addEventListener("keydown", h, true);
+});
+var perf = () => worker.postMessage({ t: "perf", dynres: settings.dynres, cap: settings.cap, quality: settings.quality });
+var SETTINGS = [
+  { name: "Gameplay", rows: async () => {
     const p = JSON.parse(await call("phone"));
     const r = p.rules;
-    const ACTIONS = [["KeyW", "Forward"], ["KeyS", "Back"], ["KeyA", "Left"], ["KeyD", "Right"], ["KeyE", "Interact"], ["KeyF", "Inspect"], ["KeyP", "Phone"], ["KeyQ", "Watch"], ["KeyR", "Attachment / swap mower"], ["KeyG", "Chemical / grass bag"], ["KeyV", "Washer unit"], ["KeyK", "Camera"], ["ShiftLeft", "Sprint"], ["ControlLeft", "Crouch"], ["KeyB", "Throw the dog's ball"]];
-    el.innerHTML = `<h2>Settings</h2>
-      <h3>Gameplay</h3>
-      <label>Difficulty <select id="s-pre"><option value="0">Zen — no money or fines, decay at half speed</option><option value="1">Homeowner — budget, reminders then fines</option><option value="2">Hardcore — tight budget, strict</option></select></label>
-      <label><input type="checkbox" id="s-money" ${r.money ? "checked" : ""}> Money</label> <label><input type="checkbox" id="s-appeal" ${r.appeal ? "checked" : ""}> Curb appeal</label>
-      <label><input type="checkbox" id="s-neglect" ${r.neglect ? "checked" : ""}> Neglect</label> <label><input type="checkbox" id="s-fines" ${r.fines ? "checked" : ""}> Fines and letters</label>
-      <label><input type="checkbox" id="s-ret" ${r.auto_return ? "checked" : ""}> Auto-return tools</label>
-      ${p.mode === 1 ? `<label>Clock speed <input id="s-clock" type="range" min="1" max="60" step="0.5" value="${p.clock}"> <span id="s-clockv">${p.clock}×</span></label>
-      <label><input id="s-keep" type="checkbox" ${p.keep_running ? "checked" : ""}> Keep time running while the game is closed</label>` : `<p class="muted">Realistic mode: the clock runs at 1.5× and keeps running while paused or closed.</p>`}
-      <h3>Graphics</h3>
-      <label>Tier <select id="s-q"><option value="0">Low (iGPU floor)</option><option value="1">Medium (iGPU default)</option><option value="2">High (mid-range GPU)</option><option value="3">Ultra (high-end GPU)</option></select></label>
-      <label><input id="s-dyn" type="checkbox" ${settings.dynres ? "checked" : ""}> Dynamic resolution (holds the frame rate by stepping the tier down and back up)</label>
-      <label>Frame cap <select id="s-cap"><option value="30">30</option><option value="60">60</option><option value="0">Uncapped (display rate)</option></select></label>
-      <label>Field of view <input id="s-fov" type="range" min="70" max="110" value="${settings.fov}"> <span id="s-fovv">${settings.fov}°</span></label>
-      <h3>Controls and accessibility</h3>
-      <label>Mouse sensitivity <input id="s-sens" type="range" min="0.0005" max="0.006" step="0.0005" value="${settings.sens}"></label>
-      <label>Arrow-key turn speed <input id="s-turn" type="range" min="0.5" max="5" step="0.1" value="${settings.turn}"></label>
-      <label><input id="s-inv" type="checkbox" ${settings.invert ? "checked" : ""}> Invert look</label>
-      <label><input id="s-tog" type="checkbox" ${settings.toggleUse ? "checked" : ""}> Toggle instead of hold to use tools</label>
-      <label><input id="s-bob" type="checkbox" ${settings.bob ? "checked" : ""}> Head bob</label> <label><input id="s-shake" type="checkbox" ${settings.shake ? "checked" : ""}> Camera shake</label>
-      <label><input id="s-subs" type="checkbox" ${settings.subtitles ? "checked" : ""}> Subtitles for meaningful sounds</label>
-      <label><input id="s-cb" type="checkbox" ${settings.cb ? "checked" : ""}> Colour-blind-safe overlays (blue–orange)</label>
-      <details><summary>Rebind keys</summary><table class="keys">${ACTIONS.map(([c, n]) => `<tr><td>${n}</td><td><button data-bind="${c}">${(settings.keys[c] || c).replace(/^Key|^Digit/, "")}</button></td></tr>`).join("")}</table><button id="s-keyreset">Reset to defaults</button></details>
-      <h3>Audio</h3>
-      <label>Master <input id="s-vol" type="range" min="0" max="1" step="0.05" value="${settings.volume}"></label>
-      <label>Effects <input id="s-vfx" type="range" min="0" max="1" step="0.05" value="${settings.vfx}"></label>
-      <label>Ambience <input id="s-vamb" type="range" min="0" max="1" step="0.05" value="${settings.vamb}"></label>
-      <label>Music and radio <input id="s-vmus" type="range" min="0" max="1" step="0.05" value="${settings.vmus}"></label>
-      <p class="muted">Weather data by Open-Meteo.com (CC BY 4.0).</p>`;
-    $("s-pre").value = String(r.preset);
-    $("s-q").value = String(settings.quality);
-    $("s-cap").value = String(settings.cap);
-    const rules = (preset) => call("set_rules", preset, $("s-money").checked, $("s-appeal").checked, $("s-neglect").checked, $("s-fines").checked, $("s-ret").checked);
-    $("s-pre").onchange = async (e) => (await rules(+e.target.value), pauseTab("Settings"));
-    for (const id of ["s-money", "s-appeal", "s-neglect", "s-fines", "s-ret"])
-      $(id).onchange = () => rules(-1);
-    $("s-q").onchange = (e) => call("set_quality", settings.quality = +e.target.value);
-    $("s-dyn").onchange = (e) => worker.postMessage({ t: "perf", dynres: settings.dynres = e.target.checked, cap: settings.cap, quality: settings.quality });
-    $("s-cap").onchange = (e) => worker.postMessage({ t: "perf", dynres: settings.dynres, cap: settings.cap = +e.target.value, quality: settings.quality });
-    $("s-fov").oninput = (e) => (call("set_fov", settings.fov = +e.target.value), $("s-fovv").textContent = `${settings.fov}°`);
-    $("s-sens").oninput = (e) => settings.sens = +e.target.value;
-    $("s-turn").oninput = (e) => settings.turn = +e.target.value;
-    $("s-inv").onchange = (e) => settings.invert = e.target.checked;
-    $("s-tog").onchange = (e) => settings.toggleUse = e.target.checked;
-    $("s-bob").onchange = (e) => call("set_access", settings.bob = e.target.checked, settings.cb);
-    $("s-cb").onchange = (e) => call("set_access", settings.bob, settings.cb = e.target.checked);
-    $("s-shake").onchange = (e) => settings.shake = e.target.checked;
-    $("s-subs").onchange = (e) => settings.subtitles = e.target.checked;
-    for (const [id, k] of [["s-vol", "volume"], ["s-vfx", "vfx"], ["s-vamb", "vamb"], ["s-vmus", "vmus"]])
-      $(id).oninput = (e) => settings[k] = +e.target.value;
-    el.querySelectorAll("[data-bind]").forEach((b) => b.onclick = () => {
-      b.textContent = "press a key…";
-      const h = (ev) => {
-        ev.preventDefault();
-        ev.stopPropagation();
-        if (ev.code !== "Escape")
-          settings.keys[b.dataset.bind] = ev.code;
-        saveSettings();
-        removeEventListener("keydown", h, true);
-        pauseTab("Settings");
-      };
-      addEventListener("keydown", h, true);
-    });
-    $("s-keyreset").onclick = () => (settings.keys = {}, saveSettings(), pauseTab("Settings"));
-    el.oninput = el.onchange = saveSettings;
-    if (p.mode === 1) {
-      const apply = () => {
-        const v = +$("s-clock").value;
-        $("s-clockv").textContent = `${v}×`;
-        call("set_clock", v, $("s-keep").checked);
-      };
-      $("s-clock").oninput = apply;
-      $("s-keep").onchange = apply;
-    }
-  } else if (tab === "Weather") {
-    weatherTab(el);
-  } else if (tab === "Controls") {
-    el.innerHTML = `<h2>Controls</h2><table class="keys">
-      <tr><td>Look around</td><td><b>Click the game view</b> to capture the mouse, then move the mouse. No capture? Drag with the mouse, or use <b>← → ↑ ↓</b></td></tr>
-      <tr><td>Move</td><td>W A S D · Shift sprint · Ctrl or C crouch</td></tr>
-      <tr><td>Use tool</td><td>Left mouse (or Space)</td></tr>
-      <tr><td>Adjust (nozzle, deck height…)</td><td>Mouse wheel / right mouse</td></tr>
-      <tr><td>Tools</td><td>Hold Tab for the tool wheel (move the mouse, release) · 1–9, 0 · H hands</td></tr>
-      <tr><td>Mower</td><td>Wheel: deck height notch · R: swap mower (at the garage or shed) · G: grass bag / mulching</td></tr>
-      <tr><td>Soil kit, spreader, aerator, seeds, saw…</td><td>Wheel cycles the mode (probe, meter, test strip…; fertiliser, seed, lime…)</td></tr>
-      <tr><td>Spade</td><td>Hold use to dig; wheel switches to backfill; E lifts out what you uncover</td></tr>
-      <tr><td>Camera (K or phone)</td><td>Wheel zoom · F focus · [ ] aperture · − = exposure · click/Space shoot · Esc back</td></tr>
-      <tr><td>Dog</td><td>B throws the ball</td></tr>
-      <tr><td>Washer</td><td>R attachment (wand / surface cleaner / lance) · G chemical · V swap washer unit</td></tr>
-      <tr><td>Inspect</td><td>F (with the washer: missed-spot heat map)</td></tr>
-      <tr><td>Interact</td><td>E (refuel, pick up debris, mail, empty the leaf bag…)</td></tr>
-      <tr><td>Watch / phone</td><td>Q hold · P phone</td></tr>
-      <tr><td>Photo</td><td>K</td></tr>
-      <tr><td>Pause</td><td>Esc</td></tr>
-      <tr><td>Gamepad</td><td>Sticks move/look · RT use · LB tools · RB/LT adjust · Y inspect · View phone · Start pause</td></tr></table>`;
-  }
-}
-async function weatherTab(el) {
+    const rules = () => call("set_rules", -1, r.money, r.appeal, r.neglect, r.fines, r.auto_return);
+    const flag = (k, label, desc) => ({ label, desc, bool: [() => r[k], (v) => (r[k] = v, rules())] });
+    return [
+      { label: "Difficulty", desc: "Zen: no money, no fines, things decay at half speed. Homeowner: a budget, reminders, then fines. Hardcore: a tight budget and strict neighbours.", choice: [() => r.preset, (i) => call("set_rules", i, true, true, true, true, r.auto_return), ["Zen", "Homeowner", "Hardcore"]], redraw: true },
+      flag("money", "Money", "Wages, bills and prices. Off, and everything is free."),
+      flag("appeal", "Curb appeal", "The neighbours score how the place looks from the road."),
+      flag("neglect", "Neglect", "Left alone, things grow, rot, stain and break."),
+      flag("fines", "Fines and letters", "The council writes when things get bad, then it fines you."),
+      flag("auto_return", "Auto-return tools", "Tools you leave lying about go back to the shed on their own."),
+      ...p.mode === 1 ? [
+        { label: "Clock speed", desc: "How fast time passes on the lot.", range: [() => p.clock, (v) => (p.clock = v, call("set_clock", v, p.keep_running)), 1, 60, 0.5, (v) => `${v}×`] },
+        { label: "Keep time running", desc: "The lot carries on living while the game is closed.", bool: [() => p.keep_running, (v) => (p.keep_running = v, call("set_clock", p.clock, v))] }
+      ] : [{ label: "Clock", desc: "Realistic mode follows real time and real weather: the clock runs at 1.5× and keeps going while you are away.", info: "<b>1.5× · always on</b>" }]
+    ];
+  } },
+  { name: "Graphics", rows: async () => [
+    { label: "Quality", desc: "Low suits integrated graphics. Ultra wants a strong graphics card.", choice: [() => settings.quality, (i) => call("set_quality", settings.quality = i), ["Low", "Medium", "High", "Ultra"]] },
+    { label: "Dynamic resolution", desc: "Steps the quality down when frames run long, and back up when there is headroom.", bool: [() => settings.dynres, (v) => (settings.dynres = v, perf())] },
+    { label: "Frame cap", desc: "30 fps saves power on laptops.", choice: [() => Math.max(0, [30, 60, 0].indexOf(settings.cap)), (i) => (settings.cap = [30, 60, 0][i], perf()), ["30 fps", "60 fps", "Display rate"]] },
+    { label: "Field of view", desc: "How wide you see. Wider shows more of the lot; narrower feels closer.", range: [() => settings.fov, (v) => call("set_fov", settings.fov = v), 70, 110, 1, (v) => `${v}°`] }
+  ] },
+  { name: "Controls", rows: async () => [
+    { label: "Mouse sensitivity", desc: "How far the view turns for each movement of the mouse.", range: [() => settings.sens, (v) => settings.sens = v, 0.0005, 0.006, 0.0005, (v) => String(Math.round(v / 0.0005))] },
+    { label: "Arrow-key turning", desc: "Turn speed for the arrow keys, for playing without the mouse.", range: [() => settings.turn, (v) => settings.turn = v, 0.5, 5, 0.1, (v) => v.toFixed(1)] },
+    { label: "Invert look", desc: "Moving the mouse up looks down.", bool: [() => settings.invert, (v) => settings.invert = v] },
+    { label: "Toggle to use tools", desc: "Click once to start using a tool and again to stop, instead of holding the button.", bool: [() => settings.toggleUse, (v) => settings.toggleUse = v] },
+    { label: "Head bob", desc: "The view rises and falls with your steps.", bool: [() => settings.bob, (v) => call("set_access", settings.bob = v, settings.cb)] },
+    { label: "Camera shake", desc: "Machines and storms shake the view.", bool: [() => settings.shake, (v) => settings.shake = v] },
+    { label: "Subtitles", desc: "Captions for sounds that matter: a dripping tap, a barking dog, the postman.", bool: [() => settings.subtitles, (v) => settings.subtitles = v] },
+    { label: "Colour-blind overlays", desc: "Heat maps and overlays in blue and orange instead of red and green.", bool: [() => settings.cb, (v) => call("set_access", settings.bob, settings.cb = v)] },
+    "Keys",
+    ...ACTIONS.map(([c, n]) => ({ label: n, desc: "Press Enter, then the new key. Esc cancels.", act: [() => capturing === c ? "Press a key…" : keyName(settings.keys[c] || c), () => rebind(c)] })),
+    { label: "Reset keys", desc: "Every key back to its default.", act: [() => "Reset", () => settings.keys = {}], redraw: true }
+  ] },
+  { name: "Audio", rows: async () => [["volume", "Master", "Everything at once."], ["vfx", "Effects", "Tools, machines, footsteps."], ["vamb", "Ambience", "Birds, wind, rain, the road."], ["vmus", "Music and radio", "The radio in the shed and the music on the menus."]].map(([k, label, desc]) => ({ label, desc, range: [() => settings[k], (v) => settings[k] = v, 0, 1, 0.1, (v) => String(Math.round(v * 10))] })) }
+];
+var CHALLENGES = [["Summer of drought", "Weeks of heat and no rain: hosepipe bans and a lawn fighting to stay green."], ["The big freeze", "Two weeks of hard frost with snow either side. Drain the taps."], ["Wet spring", "Rain, rain and more rain, then hail. Slugs love it."], ["Storm season", "Gales, then a hurricane. Tie down what you can."]];
+var newEv = { kind: 0, in: 1, days: 2, intensity: 0.7 };
+async function weatherState() {
   const p = JSON.parse(await call("phone"));
   const w = p.weather;
-  const realistic = p.mode === 0;
-  el.innerHTML = `<h2>Weather</h2>
-    ${realistic ? `<p class="worst">Realistic mode follows real weather. Adding events layers them on top and marks this save “modified”.</p>` : ""}
-    <h3>Events that can happen</h3><div id="w-en" class="grid"></div>
-    <h3>Challenge presets</h3><p id="w-pre"></p>
-    <h3>Scheduled events</h3><div id="w-list"></div>
-    <h3>Add an event</h3>
-    <p><select id="w-kind">${w.names.map((n, i) => `<option value="${i}">${esc3(n)}</option>`).join("")}</select>
-      in <input id="w-in" type="number" min="0" max="365" value="1" style="width:4em"> days,
-      lasting <input id="w-days" type="number" min="0.1" max="60" step="0.5" value="2" style="width:4em"> days,
-      intensity <input id="w-int" type="range" min="0" max="1" step="0.05" value="0.7">
-      <button id="w-add">Add</button></p><p id="w-err" class="worst"></p>`;
   const apply = async (payload) => {
     const err = await call("set_weather_overrides", payload);
     if (err)
-      $("w-err").textContent = err;
-    else
-      weatherTab(el);
+      help({ label: "That didn't work", desc: err });
   };
   const state = () => ({ enabled: w.enabled, events: w.events.map((e) => ({ kind: e.kind, start_day: e.start_day, days: e.days, intensity: e.intensity })) });
-  w.names.forEach((n, i) => {
-    const l = document.createElement("label");
-    l.innerHTML = `<input type="checkbox" ${w.enabled[i] ? "checked" : ""}> ${esc3(n)}`;
-    l.querySelector("input").onchange = (e) => {
-      const s = state();
-      s.enabled[i] = e.target.checked;
-      apply(JSON.stringify(s));
-    };
-    $("w-en").append(l);
-  });
-  for (const name of ["Summer of drought", "The big freeze", "Wet spring", "Storm season"]) {
-    const b = document.createElement("button");
-    b.textContent = name;
-    b.onclick = () => confirm(`Replace the scheduled events with “${name}”?`) && apply(name);
-    $("w-pre").append(b, " ");
-  }
-  $("w-list").innerHTML = w.events.length ? "" : "<p class='muted'>None.</p>";
-  w.events.forEach((e, i) => {
-    const row = document.createElement("div");
-    row.className = "slot";
-    row.innerHTML = `<span>${esc3(e.name)} from ${esc3(e.date)} for ${e.days} days · intensity ${(e.intensity * 100).toFixed(0)}%</span>`;
-    const b = document.createElement("button");
-    b.textContent = "Remove";
-    b.onclick = () => {
-      const s = state();
-      s.events.splice(i, 1);
-      apply(JSON.stringify(s));
-    };
-    row.append(b);
-    $("w-list").append(row);
-  });
-  $("w-add").onclick = () => {
-    const s = state();
-    s.events.push({ kind: +$("w-kind").value, start_day: w.today + +$("w-in").value, days: +$("w-days").value, intensity: +$("w-int").value });
-    apply(JSON.stringify(s));
-  };
+  return { p, w, apply, state };
 }
-$("cpsave").onclick = () => {
-  const label = prompt("Name this checkpoint (optional):", "") ?? "";
-  worker.postMessage({ t: "save", name: `cp-${Date.now()}.homestead`, label });
-};
+var WEATHER = [
+  { name: "Events", rows: async () => {
+    const { p, w, apply, state } = await weatherState();
+    return [
+      ...p.mode === 0 ? [{ label: "Realistic mode", desc: "The sky follows the real forecast. Turning events off here changes that, and marks this save as modified.", info: "<b>Live weather</b>" }] : [],
+      ...w.names.map((n, i) => ({ label: n, desc: `Whether ${n.toLowerCase()} can happen on the lot.`, bool: [() => w.enabled[i], (v) => (w.enabled[i] = v, apply(JSON.stringify(state())))] }))
+    ];
+  } },
+  { name: "Schedule", rows: async () => {
+    const { w, apply, state } = await weatherState();
+    const add = () => {
+      const s = state();
+      s.events.push({ kind: newEv.kind, start_day: w.today + newEv.in, days: newEv.days, intensity: newEv.intensity });
+      return apply(JSON.stringify(s));
+    };
+    return [
+      "Coming up",
+      ...w.events.length ? w.events.map((e, i) => ({ label: `${e.name} · ${e.date}`, desc: `From ${e.date}, for ${e.days} days at ${pct(e.intensity)} intensity.`, act: [() => "Remove", () => {
+        const s = state();
+        s.events.splice(i, 1);
+        return apply(JSON.stringify(s));
+      }], redraw: true })) : [{ label: "Nothing scheduled", desc: "Add an event below, or start a challenge.", info: "" }],
+      "New event",
+      { label: "Kind", desc: "What the sky does.", choice: [() => newEv.kind, (i) => newEv.kind = i, w.names] },
+      { label: "Starts in", desc: "Days from today.", range: [() => newEv.in, (v) => newEv.in = v, 0, 60, 1, (v) => v ? `${v} d` : "Today"] },
+      { label: "Lasts", desc: "How long it goes on.", range: [() => newEv.days, (v) => newEv.days = v, 0.5, 14, 0.5, (v) => `${v} d`] },
+      { label: "Intensity", desc: "From a light touch to the worst of it.", range: [() => newEv.intensity, (v) => newEv.intensity = v, 0, 1, 0.05, pct] },
+      { label: "Add event", desc: "Puts it on the calendar.", act: [() => "Add", add], redraw: true }
+    ];
+  } },
+  { name: "Challenges", rows: async () => {
+    const { apply } = await weatherState();
+    let armed = "", started = "";
+    return CHALLENGES.map(([n, d]) => ({ label: n, desc: `${d} Press twice: it replaces everything on the schedule.`, act: [() => armed === n ? "Confirm" : started === n ? "Started ✓" : "Start", () => armed === n ? (armed = "", started = n, apply(n)) : armed = n] }));
+  } }
+];
+async function controlRows() {
+  const k = (...ks) => ks.map((x) => `<kbd>${x}</kbd>`).join("");
+  const rows = [
+    ["Look", k("Mouse"), "Click the game view to capture the mouse, then move it. No capture? Drag, or use the arrow keys."],
+    ["Move", k("W", "A", "S", "D"), "Shift sprints, C or Ctrl crouches."],
+    ["Use tool", k("Click"), "Left mouse, or Space. Settings › Controls can make it a toggle."],
+    ["Adjust", k("Wheel"), "Nozzle, deck height, mode: whatever the tool in your hand can change. Right mouse works too."],
+    ["Tools", k("Tab"), "Hold Tab for the tool wheel, move the mouse, release. 1–9 and 0 pick directly, H puts them away."],
+    ["Interact", k("E"), "Refuel, pick up debris, fetch the post, empty the leaf bag…"],
+    ["Inspect", k("F"), "With the washer out, shows a heat map of missed spots."],
+    ["Washer", k("R", "G", "V"), "R swaps the attachment, G the chemical, V the washer unit."],
+    ["Mower", k("R", "G"), "R swaps the mower at the garage or shed, G the grass bag."],
+    ["Phone", k("P"), "Chores, weather, mail, the shop and the rest."],
+    ["Watch", k("Q"), "Hold for the time and the forecast."],
+    ["Camera", k("K"), "Wheel zooms, F focuses, click shoots."],
+    ["Dog", k("B"), "Throws the ball."],
+    ["Pause", k("Esc"), "This menu."],
+    ["Gamepad", k("RT", "LB", "Y"), "Sticks move and look, RT uses, LB cycles tools, Y inspects, Start pauses."]
+  ];
+  return rows.map(([label, info, desc]) => ({ label, info, desc }));
+}
+async function saveRows() {
+  const img = await thumbUrl(THUMB) ?? "";
+  let saved = "";
+  const desc = "A snapshot of the lot as it is now. Come back to it any time from Checkpoints.";
+  return [
+    { label: "Name", desc, img, html: `<input id="cpname" placeholder="Optional" maxlength="40" autocomplete="off">` },
+    { label: "Save checkpoint", desc, img, act: [() => saved ? "Saved ✓" : "Save", () => {
+      if (saved)
+        return;
+      const label = $("cpname").value.trim();
+      const name = `cp-${Date.now()}.homestead`;
+      worker.postMessage({ t: "save", name, label });
+      readFile(THUMB).then((f) => f && writeFile(thumbOf(name), f));
+      saved = name;
+    }] }
+  ];
+}
 document.addEventListener("visibilitychange", () => document.hidden && playing && worker.postMessage({ t: "save" }));
 addEventListener("pagehide", () => playing && worker.postMessage({ t: "save" }));
 var keys = new Set;
@@ -1541,20 +1806,34 @@ function mapped(code) {
   return code;
 }
 addEventListener("keydown", (ev) => {
-  if (ev.target.tagName === "INPUT" || ev.target.tagName === "SELECT")
+  if ((ev.target.tagName === "INPUT" || ev.target.tagName === "SELECT") && ev.code !== "Escape")
     return;
   const e = { code: mapped(ev.code), repeat: ev.repeat, preventDefault: () => ev.preventDefault() };
   if (e.code === "Escape") {
     if (revealOpen)
       return dismissReveal();
-    if (panels.isModal())
-      return panels.close();
+    if (!$("station").hidden) {
+      const cur = $("stnav").querySelector(".mi.cur");
+      if (cur && document.activeElement?.closest(".ppanel"))
+        return cur.focus();
+      return closeStation();
+    }
     if (camOn)
       return closeCamera();
     if (phoneOpen)
       return phone.back();
     if (hud.building)
       return void call("build_select", "");
+    if (!$("checkpoints").hidden)
+      return $("cpback").click();
+    if (!$("newgame").hidden)
+      return titleScreen();
+    if (paused && !$("pausebody").hidden) {
+      $("pausebody").hidden = true;
+      const cur = document.querySelector("#pausenav .mi.cur");
+      cur?.classList.remove("cur");
+      return cur?.focus({ preventScroll: true });
+    }
     if (paused)
       return resume();
     if (playing)
@@ -1793,11 +2072,11 @@ ${hud.season} · ${hud.sky} · ${hud.temp.toFixed(0)}°C · wind ${hud.wind.toFi
   }
   for (const e of hud.events) {
     if (e === "UI:bench") {
-      panels.bench();
+      openBench();
       continue;
     }
     if (e === "UI:fridge") {
-      panels.fridge();
+      openFridge();
       continue;
     }
     if (e === "JOLT") {
@@ -1826,19 +2105,103 @@ function dismissReveal() {
   lock();
 }
 $("revealok").onclick = dismissReveal;
-var panels = makePanels({
-  call,
-  hud: () => hud,
-  toast: (m) => toast(m),
-  onModal: (open) => {
-    modalOpen = open;
-    if (open)
-      unlock();
-    else
-      lock();
-    updateLookHint();
-  }
-});
+function setModal(open) {
+  modalOpen = open;
+  if (open)
+    unlock();
+  else
+    lock();
+  updateLookHint();
+}
+function closeStation() {
+  $("station").hidden = true;
+  $("stnav").querySelectorAll(".mi").forEach((x) => x.remove());
+  $("stnav").querySelector(".mbar").style.opacity = "0";
+  setModal(false);
+}
+var stInfo = (msg) => {
+  const el = $("stinfo");
+  el.textContent = msg;
+  el.classList.remove("flash");
+  el.offsetWidth;
+  el.classList.add("flash");
+};
+var JOBS = ["Clean", "Replace", "Sharpen", "Top up", "Adjust"];
+async function openBench() {
+  setModal(true);
+  $("station").hidden = false;
+  $("stkick").textContent = "Workbench";
+  $("stinfo").textContent = "Every machine is parts. Worn parts cause the symptoms; fix them here.";
+  $("stfoot").textContent = "Homestead · Workbench";
+  const p = JSON.parse(await call("phone"));
+  const nav = $("stnav");
+  nav.querySelectorAll(".mi").forEach((x) => x.remove());
+  const status = (m) => m.symptoms.length ? m.symptoms.join(" · ") : "Running fine";
+  p.machines.forEach((m, mi) => {
+    const b = document.createElement("button");
+    b.className = "mi";
+    b.innerHTML = `<b>${esc3(m.name)}</b><span>${esc3(status(m))}</span>`;
+    nav.insertBefore(b, nav.querySelector(".mbar"));
+    wireMi(b);
+    b.addEventListener("focus", () => machine(mi));
+    b.onclick = () => $("stbody").querySelector(".opt")?.focus();
+  });
+  if (!p.machines.length)
+    return $("stinfo").textContent = "Nothing to work on yet. Machines you buy turn up here.";
+  nav.querySelector(".mi").focus({ preventScroll: true });
+}
+function machine(mi) {
+  const body = $("stbody");
+  body.hidden = false;
+  const nav = $("stnav");
+  nav.querySelectorAll(".mi").forEach((b, k) => b.classList.toggle("cur", k === mi));
+  const rows = async () => {
+    const m = JSON.parse(await call("phone")).machines[mi];
+    nav.querySelectorAll(".mi span")[mi].textContent = m.symptoms.length ? m.symptoms.join(" · ") : "Running fine";
+    const sec = secsOf[0];
+    const engine = m.parts.some((x) => x[0] === "Spark plug"), fa = Math.round(m.fuel_age);
+    sec.sub = `${m.hours.toFixed(0)} hours${engine && fa > 0 ? ` · fuel ${fa} day${fa === 1 ? "" : "s"} old` : ""} · ${m.symptoms.length ? `<span class="warn">${m.symptoms.map(esc3).join(" · ")}</span>` : "running fine"}`;
+    const out = ["Parts", ...m.parts.map(([name, cond, ops, price], k) => ({
+      label: name,
+      desc: `${Math.round(cond * 100)}% condition. ${cond < 0.3 ? "Worn out: this is likely behind the symptoms." : cond < 0.6 ? "Getting worn." : "In good shape."} ←/→ picks the job, Enter does it.`,
+      meter: cond,
+      pick: [ops.map((o) => `${JOBS[o]}${(o === 1 || o === 3) && price ? ` £${price}` : ""}`), async (i) => stInfo(await call("bench_op", mi, k, ops[i]))],
+      redraw: true
+    }))];
+    if (engine)
+      out.push("Fuel", { label: "Fresh fuel", desc: "Drain the old petrol and fill up with fresh. Stale fuel makes engines hard to start.", act: [() => "Do it", async () => stInfo(await call("bench_misc", mi, "refuel"))], redraw: true }, { label: "Add stabiliser", desc: "Keeps the petrol fresh for months.", act: [() => "Do it", async () => stInfo(await call("bench_misc", mi, "stabiliser"))], redraw: true }, { label: "Winterise", desc: "Drain the tank and fog the engine before it is stored for the winter.", act: [() => "Do it", async () => stInfo(await call("bench_misc", mi, "drain"))], redraw: true });
+    return out;
+  };
+  const secsOf = [{ name: nav.querySelectorAll(".mi b")[mi].textContent, rows }];
+  return panel(secsOf[0].name, secsOf, body);
+}
+var DRINK_HELP = ["Power tools, ladders, the ride-on and the car wait until morning.", "All the taste; you can still use the mower after.", "Cold and fizzy. Takes the edge off a hot day.", "Cools you right down.", "Cools you right down.", "A pick-me-up for an early start.", "Straight from the tap. The best thing on a hot day."];
+async function openFridge() {
+  setModal(true);
+  $("station").hidden = false;
+  $("stkick").textContent = "Fridge";
+  $("stinfo").textContent = "End the day with a cold one on the porch.";
+  $("stfoot").textContent = "Homestead · Fridge";
+  $("stnav").querySelectorAll(".mi").forEach((x) => x.remove());
+  const rows = async () => {
+    const p = JSON.parse(await call("phone"));
+    const inv = Object.fromEntries(p.eco.inv);
+    return [["Beer", "beer"], ["Alcohol-free beer", "na_beer"], ["Soda", "soda"], ["Iced tea", "iced_tea"], ["Lemonade", "lemonade"], ["Coffee", "coffee"], ["Water", "water"]].map(([label, id], k) => ({
+      label,
+      desc: DRINK_HELP[k],
+      act: [() => id === "water" ? "Tap" : `${Math.floor(inv[id] ?? 0)} left`, async () => {
+        const msg = await call("drink", k);
+        closeStation();
+        toast(msg);
+      }]
+    }));
+  };
+  const body = $("stbody");
+  body.hidden = false;
+  await panel("Drinks", [{ name: "Drinks", rows }], body);
+  body.querySelector(".opt")?.focus();
+}
+var panels = makePanels({ call, hud: () => hud });
 function openCamera() {
   camOn = true;
   worker.postMessage({ t: "freeze", on: true });
@@ -1887,7 +2250,19 @@ function download(url, name) {
   a.click();
   setTimeout(() => URL.revokeObjectURL(url), 2000);
 }
+async function purgeOldCheckpoints() {
+  if (localStorage.getItem("hs-cp-purged"))
+    return;
+  const names = [];
+  for await (const n of (await opfs()).keys())
+    if (isCheckpoint(n) || /^cp-\d+\.jpg$/.test(n))
+      names.push(n);
+  for (const n of names)
+    await removeFile(n);
+  localStorage.setItem("hs-cp-purged", "1");
+}
 (async () => {
+  await purgeOldCheckpoints();
   navigator.serviceWorker?.register("./sw.js").catch(() => {});
   const gpu = navigator.gpu;
   const adapter = gpu && await gpu.requestAdapter().catch(() => null);
@@ -1922,9 +2297,15 @@ function download(url, name) {
     adjust: (n) => busAdd(2, n),
     save: () => worker.postMessage({ t: "save" }),
     photo: () => worker.postMessage({ t: "photo" }),
-    snap: () => new Promise((r) => (photoWaiter = r, worker.postMessage({ t: "photo" }))),
+    snap: () => new Promise((r) => (photoWaiter = (b) => {
+      const fr = new FileReader;
+      fr.onload = () => r(fr.result);
+      fr.readAsDataURL(b);
+    }, worker.postMessage({ t: "photo" }))),
     newGame: (opts) => startGame(null, JSON.stringify(opts), 0),
     pause: openPause,
-    resume
+    resume,
+    bench: openBench,
+    fridge: openFridge
   };
 })();

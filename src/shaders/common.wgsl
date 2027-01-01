@@ -103,22 +103,6 @@ fn brdf_direct(alb: vec3<f32>, f0: vec3<f32>, rough: f32, n: vec3<f32>, v: vec3<
   return ((1.0 - f) * alb / PI + spec) * nl;
 }
 
-// ---------- AgX tone mapping (Blender default view transform) ----------
-fn agx(col: vec3<f32>) -> vec3<f32> {
-  let inset = mat3x3<f32>(vec3(0.842479, 0.0423282, 0.0423757), vec3(0.0784336, 0.878469, 0.0784336), vec3(0.0792237, 0.0791661, 0.879143));
-  let outset = mat3x3<f32>(vec3(1.196879, -0.0528969, -0.0529716), vec3(-0.0980209, 1.151903, -0.0980435), vec3(-0.0990297, -0.0989612, 1.151074));
-  var v = inset * max(col, vec3(1e-10));
-  v = clamp(log2(v), vec3(-12.47393), vec3(4.026069));
-  v = (v + 12.47393) / 16.49999;
-  let x2 = v * v; let x4 = x2 * x2;
-  v = 15.5 * x4 * x2 - 40.14 * x4 * v + 31.96 * x4 - 6.868 * x2 * v + 0.4298 * x2 + 0.1191 * v - 0.00232;
-  // gentle "punchy" look: a touch more saturation and contrast
-  let l = luma(v);
-  v = mix(vec3(l), v, 1.12);
-  v = pow(max(v, vec3(0.0)), vec3(1.08));
-  return clamp(outset * v, vec3(0.0), vec3(1.0));
-}
-
 // ---------- atmosphere (Hillaire 2020 constants, metres) ----------
 const R_GROUND: f32 = 6360000.0;
 const R_TOP: f32 = 6460000.0;

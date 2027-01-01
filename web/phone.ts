@@ -12,8 +12,8 @@ type Deps = {
 const esc = (s: unknown) => String(s ?? "").replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`);
 
 const CSS = `
-#phone { position: fixed; right: 3.5%; bottom: 3%; height: min(86vh, 820px); aspect-ratio: 9 / 19.3; background: linear-gradient(145deg, #2b2d31, #0c0d0f 40%, #1b1c1f);
-  border-radius: 13% / 6.2%; padding: 11px; box-shadow: 0 30px 70px #000c, inset 0 0 0 2px #45474c, inset 0 0 0 4px #111; transform-origin: 80% 100%; animation: ph-in .28s cubic-bezier(.2,.9,.3,1.1);
+#phone { position: fixed; right: 3.5%; bottom: 4%; width: 354px; height: 760px; scale: var(--ps, 1); transform-origin: 100% 100%; background: linear-gradient(145deg, #2b2d31, #0c0d0f 40%, #1b1c1f);
+  border-radius: 13% / 6.2%; padding: 11px; box-shadow: 0 30px 70px #000c, inset 0 0 0 2px #45474c, inset 0 0 0 4px #111; animation: ph-in .28s cubic-bezier(.2,.9,.3,1.1);
   font: 14px/1.35 -apple-system, "SF Pro Text", "Segoe UI", system-ui, sans-serif; color: #fff; overflow: visible; }
 #phone.noanim, #phone.noanim .view { animation: none; }
 @keyframes ph-in { from { transform: translateY(40%) scale(.9) rotate(4deg); opacity: 0 } }
@@ -24,9 +24,9 @@ const CSS = `
 #phone .island::after { content: ""; position: absolute; right: 12px; top: 8px; width: 10px; height: 10px; border-radius: 50%; background: radial-gradient(#2a3b6b, #070a14 60%); }
 #phone .status { position: absolute; top: 0; left: 0; right: 0; height: 44px; display: flex; align-items: center; justify-content: space-between; padding: 6px 26px 0; z-index: 4; font-weight: 600; font-size: 14px; text-shadow: 0 1px 2px #0006; }
 #phone .status .r { display: flex; gap: 5px; align-items: center; }
-#phone .bat { width: 24px; height: 11px; border: 1.5px solid #fffc; border-radius: 3.5px; position: relative; padding: 1px; }
-#phone .bat::after { content: ""; position: absolute; right: -4px; top: 3px; width: 2px; height: 4px; background: #fffc; border-radius: 0 1px 1px 0; }
-#phone .bat i { display: block; height: 100%; background: #fff; border-radius: 1.5px; }
+#phone .bat { width: 24px; height: 11px; border: 1.5px solid currentColor; border-radius: 3.5px; position: relative; padding: 1px; }
+#phone .bat::after { content: ""; position: absolute; right: -4px; top: 3px; width: 2px; height: 4px; background: currentColor; border-radius: 0 1px 1px 0; }
+#phone .bat i { display: block; height: 100%; background: currentColor; border-radius: 1.5px; }
 #phone .home { position: absolute; inset: 44px 0 0; padding: 10px 16px 0; display: flex; flex-direction: column; }
 #phone .clockw { text-align: center; margin: 8px 0 12px; text-shadow: 0 2px 8px #0005; }
 #phone .clockw b { display: block; font-size: 64px; font-weight: 300; letter-spacing: -2px; line-height: 1; }
@@ -51,7 +51,7 @@ const CSS = `
 #phone .vh { display: flex; align-items: center; gap: 6px; padding: 4px 14px 8px; }
 #phone .vh button { background: none; border: 0; color: #0a84ff; font: 17px system-ui; padding: 2px 4px; cursor: pointer; }
 #phone .vh h2 { margin: 0; font-size: 26px; font-weight: 700; flex: 1; }
-#phone .vb { flex: 1; overflow-y: auto; overflow-x: hidden; padding: 0 14px 34px; }
+#phone .vb { flex: 1; overflow-y: auto; overflow-x: hidden; padding: 0 14px 44px; }
 #phone .pc { background: #fff; border-radius: 14px; padding: 12px 14px; margin-bottom: 12px; box-shadow: 0 1px 2px #0001; }
 #phone .view.dark .pc { background: #1c1c1e; }
 #phone .muted { color: #8e8e93; font-size: 12px; }
@@ -69,12 +69,26 @@ const CSS = `
 #phone .wx { background: linear-gradient(#3a7bd5, #5fa8e8); color: #fff; } #phone .wx.night { background: linear-gradient(#0f1c3f, #263a6b); } #phone .wx.rainy { background: linear-gradient(#4b5d73, #7b8ea3); }
 #phone .wx .pc { background: #ffffff26; color: #fff; backdrop-filter: blur(10px); } #phone .wx .muted { color: #ffffffb0; } #phone .wx .vh h2 { display: none; } #phone .wx .vh button { color: #fff; }
 #phone .range { flex: 1; height: 5px; border-radius: 3px; background: #ffffff33; position: relative; } #phone .range i { position: absolute; top: 0; bottom: 0; border-radius: 3px; background: linear-gradient(90deg, #8fd3fe, #ffd54f, #ff8a50); }
-#phone .cork { background: #b98a5a radial-gradient(#0001 1px, transparent 1px) 0 0 / 6px 6px; } #phone .note { background: #fff8b0; color: #333; padding: 14px; margin: 14px 6px; box-shadow: 2px 4px 8px #0004; font: 15px "Comic Sans MS", "Segoe Print", cursive; position: relative; }
+#phone .cork { background: #b98a5a radial-gradient(#0001 1px, transparent 1px) 0 0 / 6px 6px; } #phone .note { background: #fff8b0; color: #333; padding: 14px; margin: 14px 6px; box-shadow: 2px 4px 8px #0004; font: 14px/1.4 system-ui, sans-serif; position: relative; }
 #phone .note::before { content: "📌"; position: absolute; top: -12px; left: 46%; font-size: 20px; }
 #phone .cal { display: grid; grid-template-columns: repeat(7, 1fr); gap: 2px; text-align: center; } #phone .cal div { padding: 6px 0; border-radius: 50%; aspect-ratio: 1; display: grid; place-items: center; font-size: 14px; position: relative; }
 #phone .cal .today { background: #ff3b30; color: #fff; font-weight: 600; } #phone .cal .ev::after { content: ""; position: absolute; bottom: 2px; width: 5px; height: 5px; border-radius: 50%; background: #ff9500; }
 #phone .ph { display: grid; grid-template-columns: repeat(3, 1fr); gap: 2px; } #phone .ph img { width: 100%; aspect-ratio: 1; object-fit: cover; cursor: pointer; }
 #phone .ring { display: block; margin: 4px auto 8px; }
+#phone .tabs { display: flex; gap: 6px; overflow-x: auto; margin: 0 -14px 12px; padding: 0 14px; }
+#phone .tabs button { flex: none; border: 0; border-radius: 999px; padding: 6px 14px; font: 600 13px system-ui; background: #e5e5ea; color: #111; cursor: pointer; }
+#phone .tabs button.on { background: #111; color: #fff; }
+#phone .view.dark .tabs button { background: #2c2c2e; color: #fff; }
+#phone .acts { display: flex; gap: 6px; margin-top: 8px; }
+#phone .acts button { flex: 1; border: 0; border-radius: 10px; padding: 7px 4px; font: 600 12px system-ui; background: #e9f2ff; color: #0a84ff; cursor: pointer; }
+#phone .acts button:hover { background: #d8e8ff; }
+#phone input[type=checkbox] { appearance: none; flex: none; width: 44px; height: 26px; margin: 0; padding: 0; border: 0; border-radius: 13px; background: #e5e5ea; position: relative; cursor: pointer; transition: background .2s; vertical-align: middle; }
+#phone input[type=checkbox]::after { content: ""; position: absolute; top: 2px; left: 2px; width: 22px; height: 22px; border-radius: 50%; background: #fff; box-shadow: 0 2px 4px #0003; transition: transform .2s; }
+#phone input[type=checkbox]:checked { background: #34c759; } #phone input[type=checkbox]:checked::after { transform: translateX(18px); }
+#phone .sel { font-size: 44px; font-weight: 200; border: 0; background: none; color: inherit; text-align: center; }
+#phone .sel option { color: #111; }
+#phone .banner { position: absolute; left: 10px; right: 10px; top: 46px; z-index: 8; padding: 12px 14px; border-radius: 18px; background: #f2f2f7f0; color: #111; backdrop-filter: blur(14px); box-shadow: 0 8px 24px #0004; font-size: 14px; animation: ph-ban 2.6s cubic-bezier(.33, 1, .68, 1) forwards; pointer-events: none; }
+@keyframes ph-ban { 0% { transform: translateY(-140%); } 12%, 85% { transform: none; opacity: 1; } 100% { transform: translateY(-140%); opacity: 0; } }
 #phone .flash { position: absolute; inset: 0; background: #fff; animation: ph-flash .4s forwards; z-index: 9; } @keyframes ph-flash { to { opacity: 0 } }
 `;
 
@@ -85,10 +99,8 @@ const APPS = [
   { id: "Calendar", ico: "📅", bg: "linear-gradient(135deg,#fff,#e9e9ee)" },
   { id: "Photos", ico: "🌼", bg: "linear-gradient(135deg,#fff,#f1f1f4)" },
   { id: "Camera", ico: "📷", bg: "linear-gradient(135deg,#8e8e93,#3a3a3c)" },
-  { id: "Neighbour", ico: "🏡", bg: "linear-gradient(135deg,#ff9f0a,#ff6a00)" },
   { id: "Memories", ico: "📌", bg: "linear-gradient(135deg,#c69c6d,#8b5e34)" },
   { id: "Clock", ico: "⏰", bg: "linear-gradient(135deg,#1c1c1e,#000)" },
-  { id: "Log", ico: "📋", bg: "linear-gradient(135deg,#af52de,#7d2ea8)" },
   { id: "Shop", ico: "🛒", bg: "linear-gradient(135deg,#ff2d55,#c21844)" },
   { id: "Bank", ico: "💷", bg: "linear-gradient(135deg,#30d158,#0f7a35)" },
   { id: "Garden", ico: "🥕", bg: "linear-gradient(135deg,#a2d149,#4f8a1b)" },
@@ -124,6 +136,10 @@ export function makePhone(d: Deps) {
   const style = document.createElement("style");
   style.textContent = CSS;
   document.head.append(style);
+  // one fixed layout (354 × 760), scaled as a whole to fit the window: nothing inside ever reflows or clips
+  const fit = () => root.style.setProperty("--ps", String(Math.min(1, (innerHeight * 0.88) / 782, (innerWidth * 0.45) / 376)));
+  fit();
+  addEventListener("resize", fit);
   let open = false;
   let app: App = "Home";
   let data: any = null;
@@ -131,6 +147,7 @@ export function makePhone(d: Deps) {
   let shopTab = "Tools";
   let photoView: string | null = null;
   const wallUrl = { url: "" };
+  const photoUrls: string[] = [];
 
   async function refresh() {
     data = JSON.parse(await d.call("phone"));
@@ -189,6 +206,10 @@ export function makePhone(d: Deps) {
     return `<div class="view ${cls}">${statusBar()}<div class="vh"><button data-back>‹ Back</button><h2>${esc(title)}</h2></div><div class="vb">${inner}</div></div>`;
   }
 
+  const ring = (v: number) => {
+    const s = Math.round(v), r = 22, c = 2 * Math.PI * r, col = s > 75 ? "#34c759" : s > 50 ? "#ff9f0a" : "#ff3b30";
+    return `<svg width="56" height="56" viewBox="0 0 56 56" style="flex:none"><circle cx="28" cy="28" r="${r}" fill="none" stroke="#e5e5ea" stroke-width="6"/><circle cx="28" cy="28" r="${r}" fill="none" stroke="${col}" stroke-width="6" stroke-linecap="round" stroke-dasharray="${(c * s) / 100} ${c}" transform="rotate(-90 28 28)"/><text x="28" y="33" text-anchor="middle" font-size="15" font-weight="700" fill="#111">${s}</text></svg>`;
+  };
   async function appView(a: App): Promise<string> {
     const p = data;
     if (a === "Chores") {
@@ -200,6 +221,7 @@ export function makePhone(d: Deps) {
           <span class="txt" style="flex:1">${esc(c.text)}</span>${c.done ? `<span class="muted">${esc(c.done)}</span>` : ""}${c.custom || c.done ? `<button class="chk" data-del="${c.i}" title="Remove" style="border:0;color:#c7c7cc">✕</button>` : ""}</div>`).join("");
       return view("Chores", `
         ${all ? `<div class="pc" style="background:linear-gradient(135deg,#34c759,#30b0c7);color:#fff"><b style="font-size:18px">All done for today 🎉</b><div>The neighbours rate the place ${Math.round(p.curb)}/100.</div></div>` : ""}
+        <div class="pc" style="display:flex;align-items:center;gap:14px">${ring(p.curb)}<div><b>Curb appeal</b><div class="muted">How the neighbours see the place. Worst: ${p.items.slice(0, 3).map((x: [string, number]) => esc(x[0].toLowerCase())).join(", ")}</div></div></div>
         <div class="pc"><b>Today</b> <span class="muted">· ${done} of ${g.length} done</span><div class="prog"><i style="width:${g.length ? (100 * done) / g.length : 0}%"></i></div>
           ${g.length ? rows(g) : `<p class="muted">Walk the lot and inspect things (F) — jobs you spot land here and tick themselves off when they're done.</p>`}</div>
         ${p.alerts.length ? `<div class="pc" style="background:#fff4e5"><b>⚠️ Heads-up</b>${p.alerts.map((x: string) => `<div>${esc(x)}</div>`).join("")}</div>` : ""}
@@ -226,13 +248,6 @@ export function makePhone(d: Deps) {
       }
       return view("Inbox", p.mail.length ? `<div class="pc">${p.mail.map((m: any) => `<div class="row" data-mail="${m.i}" style="cursor:pointer"><span style="width:10px;color:#0a84ff">${m.read ? "" : "●"}</span><span style="flex:1"><b>${esc(m.from)}</b> <span class="muted" style="float:right">${esc(m.date)}</span><br>${m.read ? esc(m.subject) : `<b>${esc(m.subject)}</b>`}<br><span class="muted">${esc(m.body.slice(0, 60))}…</span></span></div>`).join("")}</div>` : `<p class="muted">No mail. The postman comes most mornings.</p>`);
     }
-    if (a === "Neighbour") {
-      const s = Math.round(p.curb), r = 52, c = 2 * Math.PI * r;
-      const col = s > 75 ? "#34c759" : s > 50 ? "#ff9f0a" : "#ff3b30";
-      return view("Neighbour's eye", `<div class="pc" style="text-align:center"><svg class="ring" width="140" height="140" viewBox="0 0 140 140"><circle cx="70" cy="70" r="${r}" fill="none" stroke="#e5e5ea" stroke-width="12"/><circle cx="70" cy="70" r="${r}" fill="none" stroke="${col}" stroke-width="12" stroke-linecap="round" stroke-dasharray="${(c * s) / 100} ${c}" transform="rotate(-90 70 70)"/><text x="70" y="80" text-anchor="middle" font-size="34" font-weight="700" fill="#111">${s}</text></svg>
-        <b>Curb appeal</b><div class="muted">Front yard counts 70%, back 30%</div></div>
-        <div class="pc">${p.items.map((x: [string, number], i: number) => `<div class="row"><span style="flex:1;${i < 3 ? "color:#ff3b30" : ""}">${esc(x[0])}</span><span class="prog" style="width:90px"><i style="width:${Math.max(0, Math.min(100, x[1]))}%;${x[1] < 50 ? "background:#ff3b30" : ""}"></i></span><span style="width:30px;text-align:right">${Math.round(x[1])}</span></div>`).join("")}</div>`);
-    }
     if (a === "Memories") {
       const st = p.story;
       const goals = ["Grow the Hale tomato from the found seeds", "Replant Mary's 1960s rose bed", "Rebuild the 1920s glasshouse"];
@@ -250,8 +265,8 @@ export function makePhone(d: Deps) {
       else if (tab === "Used") body = p.eco.market.length ? p.eco.market.map((x: any, k: number) => `<div class="row"><span style="flex:1">Used ${esc(x[0])}<br><span class="muted">worn; may hide a fault</span></span><span>£${x[1].toFixed(0)}</span><button class="btn" data-used="${k}" style="padding:4px 10px">Buy</button></div>`).join("") : `<p class="muted">Nothing listed today.</p>`;
       else if (tab === "Orders") body = (p.eco.orders.length ? p.eco.orders.map((o: any) => `<div class="row"><span style="flex:1">${esc(o[0])} × ${o[1]}</span><span class="muted">arrives tomorrow morning</span></div>`).join("") : `<p class="muted">No orders on the way. Deliveries land on the driveway; walk up and press E.</p>`) + `<b>In the shed and pantry</b>` + p.eco.inv.map((x: any) => `<div class="row"><span style="flex:1">${esc(x[0])}</span><span>${(+x[1]).toFixed(x[1] % 1 ? 1 : 0)}</span></div>`).join("");
       else body = cat.items.filter((x: any) => x[2] === tab).map((x: any) => `<div class="row"><span style="flex:1">${esc(x[1])}${x[4] > 0 ? ` <span class="muted">(have ${(+x[4]).toFixed(x[4] % 1 ? 1 : 0)})</span>` : ""}</span><span>£${x[3].toFixed(2)}</span><button class="btn" data-buy="${x[0]}" style="padding:4px 10px">Buy</button></div>`).join("");
-      return view("Shop", `<div class="pc"><div style="display:flex;flex-wrap:wrap;gap:6px">${cats.map((c) => `<button class="btn" data-tab="${c}" style="padding:4px 10px;${c === tab ? "" : "background:#c7c7cc;color:#111"}">${c}</button>`).join("")}</div>
-        ${p.eco.on ? `<div class="muted" style="margin-top:6px">Balance £${p.eco.balance.toFixed(2)} · delivery £4.95</div>` : `<div class="muted" style="margin-top:6px">Zen: everything is free</div>`}</div><div class="pc">${body}</div>`);
+      return view("Shop", `<div class="tabs">${cats.map((c) => `<button data-tab="${c}" class="${c === tab ? "on" : ""}">${c}</button>`).join("")}</div>
+        <div class="muted" style="margin:-4px 2px 10px">${p.eco.on ? `Balance £${p.eco.balance.toFixed(2)} · delivery £4.95 · arrives tomorrow` : "Zen: everything is free"}</div><div class="pc">${body}</div>`);
     }
     if (a === "Bank") {
       const e = p.eco;
@@ -264,12 +279,12 @@ export function makePhone(d: Deps) {
       const gh = g.gh;
       return view("Garden", `
         <div class="pc"><b>Greenhouse</b> ${gh.t.toFixed(1)}°C · humidity ${(gh.rh * 100).toFixed(0)}%${gh.mildew > 0.3 ? " · ⚠ mildew risk" : ""}${gh.broken_panes ? ` · ${gh.broken_panes} cracked panes` : ""}
-          <div><label><input type="checkbox" data-gh="vents" ${gh.vents ? "checked" : ""}> Vents open</label> <label><input type="checkbox" data-gh="heater" ${gh.heater ? "checked" : ""}> Heater</label> <label><input type="checkbox" data-gh="auto" ${gh.auto_vents ? "checked" : ""}> Auto vents</label></div></div>
+          ${[["vents", "Vents open", gh.vents], ["heater", "Heater", gh.heater], ["auto", "Auto vents", gh.auto_vents]].map(([k, t, on]) => `<label class="row" style="cursor:pointer"><span style="flex:1">${t}</span><input type="checkbox" data-gh="${k}" ${on ? "checked" : ""}></label>`).join("")}</div>
         <div class="pc"><b>Compost</b> ${g.compost.greens.toFixed(0)} kg greens · ${g.compost.browns.toFixed(0)} kg browns · ${g.compost.done.toFixed(0)} kg ready · ${g.compost.heat.toFixed(0)}°C
           <div class="muted">Aim for about two parts browns (leaves) to one part greens (clippings). Turn it at the bins (E).</div></div>
         ${g.beds.map((b: any) => `<div class="pc"><b>${esc(b.name)}</b> <span class="muted">soil ${(b.moist * 100).toFixed(0)}% · weeds ${(b.weeds * 100).toFixed(0)}%${b.mulch > 0.2 ? " · mulched" : ""}</span>
           ${b.plants.map((pl: any) => `<div class="row"><span style="flex:1">${esc(pl[0])}</span><span class="muted">${esc(pl[1])}${pl[2] >= 0.95 ? " · ripe!" : ""}${pl[4] ? [" ", " · aphids", " · slugs", " · caterpillars", " · birds", " · rabbits"][pl[4]] : ""}</span></div>`).join("") || `<div class="muted">Empty — plant with the seeds tool.</div>`}
-          <div><button class="btn" data-mulch="${b.i}" style="padding:3px 8px">Mulch</button> <button class="btn" data-comp="${b.i}" style="padding:3px 8px">Add compost</button> <button class="btn" data-net="${b.i}" style="padding:3px 8px">Net</button> <button class="btn" data-fence="${b.i}" style="padding:3px 8px">Rabbit fence</button></div></div>`).join("")}
+          <div class="acts"><button data-mulch="${b.i}">Mulch</button><button data-comp="${b.i}">Compost</button><button data-net="${b.i}">Net</button><button data-fence="${b.i}">Fence</button></div></div>`).join("")}
         ${g.sprinklers.length ? `<div class="pc"><b>Sprinkler timers</b>${g.sprinklers.map((sp: any) => `<div class="row">#${sp[0]} start <input type="number" min="0" max="23" value="${sp[1]}" data-sph="${sp[0]}" style="width:3.5em">:00 for <input type="number" min="0" max="240" value="${sp[2]}" data-spm="${sp[0]}" style="width:4em"> min <label><input type="checkbox" data-spon="${sp[0]}" ${sp[3] ? "checked" : ""}> on</label></div>`).join("")}<div class="muted">Water in the morning: evening watering breeds fungus.</div></div>` : ""}
         ${g.robot[0] ? `<div class="pc"><b>Robot mower</b> <button class="btn" data-robot style="padding:3px 8px">Start schedule (every other evening)</button></div>` : ""}
         <div class="pc"><b>Basket</b> ${g.produce.length ? g.produce.map((x: any) => `${x[1].toFixed(1)} kg ${esc(x[0])} (${(x[2] * 100).toFixed(0)}%)`).join(", ") + ` — sell at the stand by the road (E)` : `<span class="muted">empty</span>`}</div>
@@ -298,7 +313,7 @@ export function makePhone(d: Deps) {
       const bar = (v: number, good: boolean) => `<div class="prog"><i style="width:${(good ? v : 1 - v) * 100}%"></i></div>`;
       return view(dg.name, `<div class="pc" style="text-align:center"><div style="font-size:64px">🐕</div><b>${esc(dg.name)}</b> · ${esc(dg.breed)}<div class="muted">${esc(dg.state)} · ${esc(dg.mood)}</div></div>
         <div class="pc">Fed${bar(dg.hunger, false)}Water${bar(dg.thirst, false)}Energy${bar(dg.energy, true)}Bond${bar(dg.bond, true)}Clean${bar(dg.dirt, false)}</div>
-        <div class="pc"><button class="btn" data-ball>Throw the ball (B)</button><div class="muted" style="margin-top:6px">Bowls are by the back door (E). Bath: the hose on its gentle setting. A gravel potty area (Build) stops the yellow spots. If ${esc(dg.name)} paws at the lawn, something may be buried there.</div></div>`);
+        <div class="pc"><button class="btn" data-ball>Throw the ball (B)</button> <button class="btn" data-rename="${esc(dg.name)}">Rename</button><div class="muted" style="margin-top:6px">Bowls are by the back door (E). Bath: the hose on its gentle setting. A gravel potty area (Build) stops the yellow spots. If ${esc(dg.name)} paws at the lawn, something may be buried there.</div></div>`);
     }
     if (a === "Radio") {
       const [on, ch] = p.life.radio;
@@ -306,12 +321,9 @@ export function makePhone(d: Deps) {
       return view("Radio", `<div class="pc" style="text-align:center"><div style="font-size:54px">📻</div><b>${on ? esc(CH[ch]) : "Off"}</b><div class="muted">The bulletin reads the real forecast and warnings.</div></div>
         <div class="pc">${CH.map((c, k) => `<div class="row"><span style="flex:1">${esc(c)}</span><button class="btn" data-radio="${k}" style="padding:3px 10px">${on && ch === k ? "On air" : "Tune"}</button></div>`).join("")}<button class="btn" data-radio="-1" style="margin-top:8px;background:#8e8e93">Switch off</button></div>`, "dark");
     }
-    if (a === "Log") {
-      return view("Log", p.log.length ? `<div class="pc">${p.log.map((x: string) => `<div class="row"><span>${esc(x)}</span></div>`).join("")}</div>` : `<p class="muted">Quiet so far.</p>`);
-    }
     if (a === "Clock") {
       return view("Alarm", `<div class="pc" style="text-align:center"><div class="muted">WAKE ME AT</div>
-        <select id="ph-wake" style="font-size:44px;font-weight:200;border:0;background:none;text-align:center">${[4, 5, 6, 7, 8, 9, 10, 11].map((h) => `<option value="${h}" ${h === 6 ? "selected" : ""}>${String(h).padStart(2, "0")}:00</option>`).join("")}</select>
+        <select id="ph-wake" class="sel">${[4, 5, 6, 7, 8, 9, 10, 11].map((h) => `<option value="${h}" ${h === 6 ? "selected" : ""}>${String(h).padStart(2, "0")}:00</option>`).join("")}</select>
         <p><button class="btn" id="ph-sleep" style="width:100%">🌙 Go to bed</button></p><p id="ph-sleepmsg" style="color:#ff3b30"></p>
         <div class="muted">You sleep in the house — stand at the front door. Time passes in a time-lapse and the lot keeps living: rain falls, grass grows, things get grubby.</div></div>`, "dark");
     }
@@ -330,13 +342,16 @@ export function makePhone(d: Deps) {
       const cells = Array(lead).fill("<div></div>").concat(Array.from({ length: days }, (_, i) => `<div class="${i + 1 === dayNum ? "today" : ""} ${evDays.has(i + 1) ? "ev" : ""}">${i + 1}</div>`));
       return view(`${mon} ${yr}`, `<div class="pc"><div class="cal">${["M", "T", "W", "T", "F", "S", "S"].map((x) => `<div class="muted">${x}</div>`).join("")}${cells.join("")}</div></div>
         <div class="pc"><b>Coming up</b>${p.forecast.slice(0, 5).map((f: any, i: number) => `<div class="row"><span style="width:60px">${i ? esc(f.day) : "Today"}</span><span>${f.snow > 0.5 ? "🌨️ Snow" : f.rain > 5 ? "🌧️ Wet day" : f.gust > 60 ? "💨 Gales" : f.tmax > 28 ? "🔥 Hot" : f.tmin < 0 ? "❄️ Frost" : "🙂 Fair"}</span><span class="muted" style="margin-left:auto">${Math.round(f.tmin)}–${Math.round(f.tmax)}°</span></div>`).join("")}
-        ${p.weather.events.map((e: any) => `<div class="row"><span style="width:60px">${esc(e.date)}</span><span>🗓️ ${esc(e.name)} · ${e.days} days</span></div>`).join("")}</div>`);
+        ${p.weather.events.filter((e: any) => e.start_day + e.days >= p.weather.today).map((e: any) => `<div class="row"><span style="width:60px">${esc(e.date)}</span><span>🗓️ ${esc(e.name)} · ${e.days} days</span></div>`).join("")}</div>
+        ${p.log.length ? `<div class="pc"><b>Recently</b>${p.log.slice(0, 12).map((x: string) => `<div class="row"><span>${esc(x)}</span></div>`).join("")}</div>` : ""}`);
     }
     if (a === "Photos") {
+      photoUrls.splice(0).forEach((u) => URL.revokeObjectURL(u)); // the previous visit's images
+      const url = (f: Uint8Array) => (photoUrls.push(URL.createObjectURL(new Blob([f as BlobPart], { type: "image/png" }))), photoUrls.at(-1)!);
       if (photoView) {
         const f = await readFile(photoView);
-        const url = f ? URL.createObjectURL(new Blob([f as BlobPart], { type: "image/png" })) : "";
-        return view("Photo", `<img src="${url}" style="width:100%;border-radius:12px"><p style="display:flex;gap:8px"><a class="btn" href="${url}" download="${esc(photoView)}" style="text-decoration:none;flex:1;text-align:center">Download</a><button class="btn" data-wall>Wallpaper</button><button class="btn" data-delphoto style="background:#ff3b30">Delete</button></p>`, "dark");
+        const src = f ? url(f) : "";
+        return view("Photo", `<img src="${src}" style="width:100%;border-radius:12px"><p style="display:flex;gap:8px"><a class="btn" href="${src}" download="${esc(photoView)}" style="text-decoration:none;flex:1;text-align:center">Download</a><button class="btn" data-wall>Wallpaper</button><button class="btn" data-delphoto style="background:#ff3b30">Delete</button></p>`, "dark");
       }
       const names: string[] = [];
       for await (const n of (await opfs() as any).keys()) if (/^photo-\d+\.png$/.test(n)) names.push(n);
@@ -344,7 +359,7 @@ export function makePhone(d: Deps) {
       const thumbs: string[] = [];
       for (const n of names.slice(0, 60)) {
         const f = await readFile(n);
-        if (f) thumbs.push(`<img data-photo="${n}" src="${URL.createObjectURL(new Blob([f as BlobPart], { type: "image/png" }))}" alt="photo">`);
+        if (f) thumbs.push(`<img data-photo="${n}" src="${url(f)}" alt="photo">`);
       }
       return view("Photos", names.length ? `<div class="ph">${thumbs.join("")}</div><p class="muted" style="text-align:center">${names.length} photos</p>` : `<p class="muted">No photos yet. Open Camera, or press K any time.</p>`);
     }
@@ -380,7 +395,7 @@ export function makePhone(d: Deps) {
       photoView = null;
       render();
     });
-    const on = (sel: string, f: (el: HTMLElement) => Promise<any> | string | void) => root.querySelectorAll<HTMLElement>(sel).forEach((el) => (el.onclick = async () => { const r = await f(el); if (typeof r === "string" && r) d.toast(r); render(false); }));
+    const on = (sel: string, f: (el: HTMLElement) => Promise<any> | string | void) => root.querySelectorAll<HTMLElement>(sel).forEach((el) => (el.onclick = async () => { const r = await f(el); await render(false); if (typeof r === "string" && r) banner(r); }));
     on("[data-tab]", (el) => void (shopTab = el.dataset.tab!));
     on("[data-buy]", (el) => d.call("shop_order", el.dataset.buy, 1));
     on("[data-seed]", (el) => d.call("shop_seeds", +el.dataset.seed!, 1));
@@ -393,9 +408,13 @@ export function makePhone(d: Deps) {
     on("[data-proj]", (el) => d.call("start_project", el.dataset.proj));
     on("[data-ref]", (el) => d.call("refinish", el.dataset.ref));
     on("[data-ball]", () => (d.call("throw_ball"), "Fetch!"));
+    on("[data-rename]", async (el) => {
+      const n = prompt("What's his name?", el.dataset.rename)?.trim();
+      if (n) return d.call("rename_dog", n).then(() => `Good boy, ${n}!`);
+    });
     on("[data-radio]", (el) => { const k = +el.dataset.radio!; d.call("set_radio", k >= 0, Math.max(k, 0)); });
     root.querySelectorAll<HTMLElement>("[data-place]").forEach((el) => (el.onclick = () => { d.call("build_select", el.dataset.place); d.toast("Build mode: walk to the spot and left-click to place (wheel rotates, Esc cancels)"); toggle(false); }));
-    root.querySelectorAll<HTMLInputElement>("[data-gh]").forEach((el) => (el.onchange = () => d.call("greenhouse", el.dataset.gh, el.checked)));
+    root.querySelectorAll<HTMLInputElement>("[data-gh]").forEach((el) => (el.onchange = async () => (await d.call("greenhouse", el.dataset.gh, el.checked), render(false))));
     const spr = (k: string) => d.call("sprinkler", +k, +root.querySelector<HTMLInputElement>(`[data-sph="${k}"]`)!.value, +root.querySelector<HTMLInputElement>(`[data-spm="${k}"]`)!.value, root.querySelector<HTMLInputElement>(`[data-spon="${k}"]`)!.checked);
     root.querySelectorAll<HTMLInputElement>("[data-sph],[data-spm],[data-spon]").forEach((el) => (el.onchange = () => spr(el.dataset.sph ?? el.dataset.spm ?? el.dataset.spon!)));
     const sleep = root.querySelector<HTMLElement>("#ph-sleep");
@@ -433,7 +452,7 @@ export function makePhone(d: Deps) {
     d.onOpenChange(open);
   }
   // keep the open phone live (clock, chores crossing off) without stealing focus from inputs
-  setInterval(() => open && app !== "Photos" && !root.contains(document.activeElement as Node | null) && render(false), 3000);
+  setInterval(() => open && app !== "Photos" && !root.querySelector("input:focus:not([type=checkbox]), select:focus") && render(false), 3000);
   return {
     toggle,
     back,
@@ -444,6 +463,14 @@ export function makePhone(d: Deps) {
     },
     savedPhoto: () => toast(),
   };
+  /** A notification banner across the top of the phone screen: results of what you just tapped. */
+  function banner(msg: string) {
+    const b = document.createElement("div");
+    b.className = "banner";
+    b.textContent = msg;
+    root.querySelector(".scr")?.append(b);
+    setTimeout(() => b.remove(), 2700);
+  }
   function toast() {
     if (!open) return;
     const f = document.createElement("div");

@@ -527,7 +527,7 @@ impl Game {
                 "robot": [w.x.eco.has("robot") as u8 as f64, w.x.robot_next], "trees": g.trees.iter().map(|t| json!([t.name, t.fruit, t.rot, t.dead && !t.felled])).collect::<Vec<_>>(),
             }) };
         let life_j = { let l = &w.x.life; json!({
-                "dog": l.dog.as_ref().map(|d| json!({"name": d.name, "breed": crate::life::BREEDS[d.breed as usize].0, "state": crate::life::DOG_STATES[d.state as usize], "hunger": d.hunger, "thirst": d.thirst, "energy": d.energy, "bond": d.bond, "dirt": d.dirt, "mood": d.mood()})),
+                "dog": l.dog.as_ref().map(|d| json!({"name": d.name, "breed": crate::life::BREED, "state": crate::life::DOG_STATES[d.state as usize], "hunger": d.hunger, "thirst": d.thirst, "energy": d.energy, "bond": d.bond, "dirt": d.dirt, "mood": d.mood()})),
                 "lights": l.lights.iter().map(|x| json!([x.name, x.broken, x.led])).collect::<Vec<_>>(), "breaker_off": w.x.breaker_off,
                 "cook": l.cook, "logs": l.woodpile.logs.len(), "dry_logs": l.dry_logs(), "rounds": l.woodpile.rounds,
                 "projects": l.projects.iter().map(|p| { let d = crate::life::PROJECTS.iter().find(|d| d.0 == p.kind); json!({"kind": p.kind, "name": d.map_or("", |d| d.1), "stage": p.stage, "stages": d.map_or(vec![], |d| d.2.iter().map(|s| json!([s.0, s.1, s.2.iter().map(|m| json!([crate::economy::item(m.0).map_or(m.0, |i| i.1), m.1])).collect::<Vec<_>>()])).collect::<Vec<_>>()), "cure": (p.cure_until - w.game_min).max(0.0) / 60.0}) }).collect::<Vec<_>>(),
@@ -675,15 +675,24 @@ impl Game {
             _ => String::new(),
         }
     }
-    pub fn adopt_dog(&mut self, name: &str, breed: u8) {
+    pub fn adopt_dog(&mut self, name: &str) {
         let n: String = name.trim().chars().take(20).collect();
-        self.w.x.life.dog = Some(crate::game::new_dog(if n.is_empty() { "Biscuit" } else { &n }, breed));
+        self.w.x.life.dog = Some(crate::game::new_dog(if n.is_empty() { "Biscuit" } else { &n }));
+    }
+    pub fn rename_dog(&mut self, name: &str) {
+        let n: String = name.trim().chars().take(20).collect();
+        if let (Some(d), false) = (self.w.x.life.dog.as_mut(), n.is_empty()) {
+            d.name = n;
+        }
     }
     pub fn throw_ball(&mut self) {
         let (look, _, _) = self.w.cam_basis();
-        let p = self.w.pos + Vec3::new(look.x, 0.0, look.z).normalize_or_zero() * 12.0;
+        let dir = glam::Vec2::new(look.x, look.z).normalize_or_zero();
+        let from = glam::Vec2::new(self.w.pos.x, self.w.pos.z);
+        // a throw that would land on a building stops short of it, where the dog can reach it
+        let land = (0..=24).rev().map(|k| from + dir * (k as f32 * 0.5)).find(|p| !crate::life::indoors(*p)).unwrap_or(from);
         if let Some(d) = self.w.x.life.dog.as_mut() {
-            d.ball = Some((p.x.clamp(1.0, 134.0), p.z.clamp(1.0, 58.0)));
+            d.ball = Some((land.x.clamp(1.0, 134.0), land.y.clamp(1.0, 58.0)));
             d.bond = (d.bond + 0.03).min(1.0);
         }
     }

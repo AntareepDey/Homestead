@@ -232,16 +232,10 @@ impl Gen<'_> {
             b = Vec3::Y;
         }
         let a = b.cross(self.unit()).normalize_or(Vec3::X);
-        let cn = a.cross(b).normalize();
         let sn = ((c - self.crown_c) / self.crown_r).normalize_or(Vec3::Y);
         let sway = ((c - self.crown_c) / self.crown_r).length().min(1.2);
         let seed = self.r();
-        let (ha, hb) = (a * size * 0.5, b * size * 0.5);
-        let corners = [(c - ha - hb, [0.0, 1.0]), (c + ha - hb, [1.0, 1.0]), (c + ha + hb, [1.0, 0.0]), (c - ha + hb, [0.0, 0.0])];
-        for k in [0, 1, 2, 0, 2, 3] {
-            let (p, uv) = corners[k];
-            self.fol.push(FV { p: p.to_array(), n: sn.to_array(), cn: cn.to_array(), uv, seed, sway, kind: self.kind });
-        }
+        card(self.fol, c, a * size * 0.5, b * size * 0.5, sn, seed, sway, self.kind);
     }
     fn inside(&self, p: Vec3) -> f32 {
         ((p - self.crown_c) / self.crown_r).length()

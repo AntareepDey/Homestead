@@ -44,7 +44,6 @@ pub struct Debris {
     pub seed: u32,
 }
 
-pub const SNOW_RES: usize = 10; // cells per metre, same as the turf grid
 /// Coarse shelter grid (50 cm) for drift deposition
 const SH_W: usize = 270;
 const SH_H: usize = 120;
@@ -314,7 +313,7 @@ impl Env {
                 2 => 0.4,
                 _ => 5.0 + r() * 3.0,
             };
-            self.debris.push(Debris { p: [x, 0.0, z], yaw: r() * 6.283, len, kind, seed: (r() * 1e6) as u32 });
+            self.debris.push(Debris { p: [x, 0.0, z], yaw: r() * std::f32::consts::TAU, len, kind, seed: (r() * 1e6) as u32 });
         }
     }
     /// Index of the debris piece nearest to `p` within reach.

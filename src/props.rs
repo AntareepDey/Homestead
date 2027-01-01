@@ -342,27 +342,9 @@ pub struct DogU {
     pub fur: [f32; 4],       // shell length (m, 0 = off), shell count, unused, unused
 }
 
-pub fn dog_size(breed: u8) -> f32 {
-    match breed {
-        4 => 0.75,
-        2 => 0.9,
-        3 => 1.1,
-        _ => 1.0,
-    }
-}
-
 /// The rig's joint angles from the dog's smoothed animation state (life::DogAnim).
 pub fn dog_pose(d: &crate::life::Dog) -> DogU {
     use std::f32::consts::PI;
-    const GOLDEN: [f32; 3] = [0.85, 0.6, 0.3]; // the scan's own coat
-    let coat = match d.breed {
-        0 => [0.85, 0.7, 0.45],
-        2 => [0.08, 0.08, 0.08],
-        3 => [0.45, 0.3, 0.15],
-        4 => [0.7, 0.45, 0.2],
-        5 => [0.5, 0.38, 0.25],
-        _ => GOLDEN,
-    };
     let a = &d.anim;
     let (t, ph) = (d.anim_t, d.stride);
     let mv = (a.speed / 1.2).clamp(0.0, 1.0); // how much of the walk cycle shows
@@ -413,14 +395,13 @@ pub fn dog_pose(d: &crate::life::Dog) -> DogU {
     let m = glam::Mat4::from_translation(Vec3::new(d.x, 0.0, d.z))
         * glam::Mat4::from_rotation_y(-d.yaw)
         * glam::Mat4::from_rotation_z(body_pitch)
-        * glam::Mat4::from_rotation_x(roll)
-        * glam::Mat4::from_scale(Vec3::splat(dog_size(d.breed)));
+        * glam::Mat4::from_rotation_x(roll);
     let (q0, q1) = (rig_f(10), rig_f(11));
     DogU {
         m: m.to_cols_array_2d(),
         piv,
         q: [[q0.x, q0.y, q0.z, 0.0], [q1.x, q1.y, q1.z, 0.0]],
-        tint: [coat[0] / GOLDEN[0], coat[1] / GOLDEN[1], coat[2] / GOLDEN[2], d.dirt.clamp(0.0, 1.0)],
+        tint: [1.0, 1.0, 1.0, d.dirt.clamp(0.0, 1.0)], // the scan's own coat; w = dirt
         misc: [a.droop + 0.08 * bob * mv, a.look, lift, a.wag_ph],
         fur: [0.0; 4],
     }
@@ -563,7 +544,7 @@ mod tests {
     #[test]
     fn props_build() {
         let mut w = World::new(NewGame { seed: 7, mode: 1, preset: 0, lat: 51.0, lon: 0.0, city: String::new(), start_min: 29_000_000.0 });
-        w.x.life.dog = Some(crate::life::Dog::new("Rex", 0));
+        w.x.life.dog = Some(crate::life::Dog::new("Rex"));
         let mut v = vec![];
         world_props(&w, &mut v);
         live_props(&w, &mut v);
@@ -579,10 +560,10 @@ mod tests {
         let idx = |i: usize| u16::from_le_bytes([ib[i * 2], ib[i * 2 + 1]]) as usize;
         assert!((0..ni0).chain((0..ni1).map(|i| i + pad(ni0) / 2)).all(|i| idx(i) < nv));
         assert!((0..nv).all(|i| bin[DOG_HDR + i * 16 + 7] >> 4 <= 10));
-        let mut d = crate::life::Dog::new("Rex", 1);
+        let mut d = crate::life::Dog::new("Rex");
         d.has_ball = true;
         let p = dog_pose(&d);
-        assert!(p.m[3][0] == d.x && p.tint[..3].iter().all(|&t| (t - 1.0).abs() < 1e-6), "golden retriever is the scan's own coat");
+        assert!(p.m[3][0] == d.x && p.tint[..3].iter().all(|&t| (t - 1.0).abs() < 1e-6), "the scan's own coat");
         let mut b = vec![];
         dog(&mut b, &d);
         let ball = Vec3::from(b[0].p);

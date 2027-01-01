@@ -107,7 +107,6 @@ pub fn challenge(name: &str, today: i64) -> Option<Vec<ManualEvent>> {
         _ => return None,
     })
 }
-pub const CHALLENGES: [&str; 4] = ["Summer of drought", "The big freeze", "Wet spring", "Storm season"];
 
 #[derive(Serialize, Deserialize, Clone)]
 pub struct Weather {

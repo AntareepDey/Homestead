@@ -6,7 +6,6 @@ use serde::{Deserialize, Serialize};
 pub const TW: usize = 1350; // turf cells along x (10 cm), lot is 135 m
 pub const TH: usize = 600; // along z, lot is 60 m
 pub const SAVE_VERSION: u32 = 4;
-pub const TAP: Vec2 = Vec2::new(19.9, 13.0);
 pub const DOOR: Vec2 = Vec2::new(20.3, 18.6); // foot of the front porch steps
 
 // ground kinds stored in turf.kind
@@ -581,7 +580,7 @@ impl World {
                     for x in 0..sw {
                         let (um, vm) = (((x as f32 + 0.5) * 0.5).min(d.w - 0.01), ((y as f32 + 0.5) * 0.5).min(d.h - 0.01));
                         let (p, n) = crate::wash::cell_world(si, um, vm);
-                        s.water.sun[y * sw + x] = if e.sun.y <= 0.0 || n.dot(e.sun) <= 0.0 { 0.0 } else if ray(p + n * 0.03, e.sun, 80.0).is_some() { 0.0 } else { 1.0 };
+                        s.water.sun[y * sw + x] = if e.sun.y <= 0.0 || n.dot(e.sun) <= 0.0 || ray(p + n * 0.03, e.sun, 80.0).is_some() { 0.0 } else { 1.0 };
                     }
                 }
             }

@@ -220,7 +220,7 @@ impl World {
             }
             if !self.x.engine_on {
                 let roll = (hash(self.seed ^ (self.rt * 1000.0) as u64) >> 40) as f32 / 16_777_216.0;
-                let starts = self.x.machine(mid).map_or(true, |mc| mc.starts(roll));
+                let starts = self.x.machine(mid).is_none_or(|mc| mc.starts(roll));
                 self.sound("pull");
                 if !starts {
                     self.prompt = "It coughs but won't start. Pull again — or check the plug and fuel at the bench".into();
@@ -1703,8 +1703,8 @@ impl Turf {
     }
 }
 
-pub fn new_dog(name: &str, breed: u8) -> Dog {
-    Dog::new(name, breed)
+pub fn new_dog(name: &str) -> Dog {
+    Dog::new(name)
 }
 
 #[cfg(test)]
@@ -1781,8 +1781,14 @@ mod tests {
         at(&mut w, 70.0, 30.0, 0.0, -0.9);
         run(&mut w, T_SPADE, 60, use_());
         assert!(w.dig.as_ref().is_some_and(|d| d.spoil > 0.0), "digging");
-        // seeds: plant in a vegetable bed
+        // hands: pull weeds from a bed (E)
         w.dig = None;
+        at(&mut w, 78.7, 9.0, 0.0, 0.0);
+        let b = w.x.garden.bed_at(Vec2::new(79.7, 9.0)).expect("bed ahead");
+        w.x.garden.beds[b].weeds = 0.5;
+        run(&mut w, 0, 1, Input { interact: true, ..Default::default() });
+        assert!(w.x.garden.beds[b].weeds < 0.5, "hands weed");
+        // seeds: plant in a vegetable bed
         at(&mut w, 79.7, 9.0, 0.0, -1.2);
         let p0 = w.x.garden.plants.len();
         run(&mut w, T_SEEDS, 4, use_());
@@ -1805,5 +1811,18 @@ mod tests {
         let s0: f32 = w.env.snow_at(10.7, 8.0);
         run(&mut w, T_SHOVEL, 30, Input { use_: true, fwd: 1.0, ..Default::default() });
         assert!(w.env.snow_at(11.0, 8.0) < s0, "shovel clears");
+        // rake: walk through leaves, the bag fills
+        w.env.leaves.iter_mut().for_each(|l| *l = 1.0);
+        w.env.leaf_bag = 0.0;
+        at(&mut w, 60.0, 35.0, 0.0, 0.0);
+        run(&mut w, T_RAKE, 60, Input { use_: true, fwd: 1.0, ..Default::default() });
+        assert!(w.env.leaf_bag > 0.0, "rake bags leaves");
+        // pressure washer: spraying the driveway through the real input path lifts grime
+        w.env.snow.iter_mut().for_each(|c| *c = 0.0);
+        at(&mut w, 10.0, 8.0, 0.0, -0.8);
+        let grime = |w: &World| w.surfaces[0].g.iter().map(|g| g[0]).sum::<f32>();
+        let g0 = grime(&w);
+        run(&mut w, T_WASHER, 60, use_());
+        assert!(grime(&w) < g0, "washer cleans the driveway");
     }
 }
