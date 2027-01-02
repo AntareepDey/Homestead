@@ -6,14 +6,14 @@ WebAssembly, rendered with WebGPU.
 
 # Work in Progress:
 - [ ] Optimize the grass to be more realistic
-- [ ] The phone needs to be fixed , apps are a mess themselves
-- [ ] Optimize the behaviour of the dog (bathe it, it gets dirty, you can throw a ball, it rests under the tree, chasing butterfly, give it food etc. )
-- [ ] Trees need to be updated with new models.
-- [ ] Create a proper Loading screen 
-- [ ] Fix green House Cabbage patch 
+- [X] The phone needs to be fixed , apps are a mess themselves
+- [x] Optimize the behaviour of the dog (bathe it, it gets dirty, you can throw a ball, it rests under the tree, chasing butterfly, give it food etc. )
+- [x] Trees need to be updated with new models.
+- [x] Create a proper Loading screen 
+- [x] Fix green House Cabbage patch 
 - [ ] Fix soil digging mechanics , yard problems 
-- [ ] Fix weather , Solar eclipse like sun
-- [ ] When playing for the first time the player should get walkthoughs , and tips to understand how to play
+- [x] Fix weather , Solar eclipse like sun
+- [x] When playing for the first time the player should get walkthoughs , and tips to understand how to play
 
 ## What you need
 

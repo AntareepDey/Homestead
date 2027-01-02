@@ -1,0 +1,46 @@
+# Build the game with the same pinned toolchains as ./build.sh, then deploy dist/ to Cloudflare Workers (static
+# assets, wrangler.jsonc). Runs on every push to main, or by hand from the Actions tab.
+name: Deploy to Cloudflare
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: deploy
+  cancel-in-progress: true # a newer push supersedes a build still running
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Rust toolchains (stable, plus the pinned nightly for the threaded build)
+        run: |
+          rustup target add wasm32-unknown-unknown
+          rustup toolchain install nightly-2026-12-01 --profile minimal --component rust-src --target wasm32-unknown-unknown
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: wasm-bindgen and naga (the versions build.sh expects)
+        uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-bindgen@0.2.130,naga-cli@31.0.1
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+
+      # wasm-opt is optional: build.sh skips it when binaryen isn't installed
+      - name: Build
+        run: ./build.sh
+
+      - name: Deploy
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          command: deploy
