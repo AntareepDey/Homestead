@@ -531,6 +531,7 @@ impl World {
         w.clean_cache = w.surfaces.iter().map(|s| s.clean_pct()).collect();
         w.bake_shade();
         w.mark_buried();
+        w.warm_rates();
         // moving in mid-autumn: the leaves that fell before you came are already lying (the garden's been left to itself)
         let d = day_of_year(w.day());
         let d = if w.lat < 0.0 { (d + 182.0) % 365.0 } else { d };
@@ -810,6 +811,16 @@ impl World {
             s.dirty = Some([0, 0, s.nu, s.nv]);
         }
     }
+    /// Work out each washable texel's grime growth rates (fixed per seed) up front, behind the loading screen,
+    /// so the first midnight doesn't stall on them.
+    pub fn warm_rates(&mut self) {
+        use rayon::prelude::*;
+        let seed = self.seed;
+        self.surfaces.par_iter_mut().enumerate().filter(|(si, _)| washable(*si)).for_each(|(si, s)| {
+            let dens = s.density;
+            s.rates = (0..s.nu * s.nv).map(|i| grime_rates(seed, si, ((i % s.nu) as f32 + 0.5) / dens, ((i / s.nu) as f32 + 0.5) / dens)).collect();
+        });
+    }
     fn daily(&mut self, days: f32) {
         let today0 = (self.game_min / 1440.0).floor() * 1440.0;
         self.chores.retain(|c| c.done.is_none_or(|d| d >= today0 - 1440.0)); // ticked items clear after a day
@@ -833,10 +844,13 @@ impl World {
         let seed = self.seed;
         self.surfaces.par_iter_mut().enumerate().filter(|(si, _)| washable(*si)).for_each(|(si, s)| {
             let dens = s.density;
+            if s.rates.len() != s.nu * s.nv {
+                s.rates = (0..s.nu * s.nv).map(|i| grime_rates(seed, si, ((i % s.nu) as f32 + 0.5) / dens, ((i / s.nu) as f32 + 0.5) / dens)).collect();
+            }
             for iv in 0..s.nv {
                 for iu in 0..s.nu {
-                    let (u, v) = ((iu as f32 + 0.5) / dens, (iv as f32 + 0.5) / dens);
-                    let mut r = grime_rates(seed, si, u, v);
+                    let v = (iv as f32 + 0.5) / dens;
+                    let mut r = s.rates[iv * s.nu + iu];
                     r[1] *= hum;
                     if heavy {
                         if SURFS[si].n.y.abs() < 0.5 && v < 0.4 {
@@ -1922,6 +1936,7 @@ impl World {
         w.next_step = (w.game_min / 10.0).floor() * 10.0 + 10.0;
         w.clean_cache = w.surfaces.iter().map(|s| s.clean_pct()).collect();
         w.refresh_weather();
+        w.warm_rates();
         Ok(w)
     }
     /// Migration from save version 1 (5 surfaces, 7-field weather hours).
@@ -1966,6 +1981,7 @@ impl World {
         w.next_step = (w.game_min / 10.0).floor() * 10.0 + 10.0;
         w.clean_cache = w.surfaces.iter().map(|s| s.clean_pct()).collect();
         w.refresh_weather();
+        w.warm_rates();
         Ok(w)
     }
     pub fn saved_real_ms(bytes: &[u8]) -> f64 {
@@ -2275,6 +2291,18 @@ mod tests {
         v2[0] = 2;
         let l = World::load(&v2).expect("v2 loads");
         assert!(l.x.started, "new systems start fresh on an old save");
+    }
+
+    /// The cached grime rates are exactly what grime_rates gives (the cache only saves recomputing them daily).
+    #[test]
+    fn cached_grime_rates_match() {
+        let w = world();
+        for (si, s) in w.surfaces.iter().enumerate().filter(|(si, _)| washable(*si)) {
+            for i in (0..s.nu * s.nv).step_by(997) {
+                let (u, v) = (((i % s.nu) as f32 + 0.5) / s.density, ((i / s.nu) as f32 + 0.5) / s.density);
+                assert_eq!(s.rates[i], grime_rates(w.seed, si, u, v));
+            }
+        }
     }
 
     #[test]

@@ -153,7 +153,9 @@ impl Env {
     }
     /// Snowfall (cm) with wind-driven redistribution: scoured in the open, drifted in the lee.
     pub fn snow_step(&mut self, fall_cm: f32, wind_kmh: f32, wind_to: Vec2, wind_deg: f32, melt_cm_open: f32, temp: f32) {
-        if fall_cm <= 0.0 && melt_cm_open <= 0.0 && self.mean_snow() <= 0.0 && self.salt.iter().step_by(97).all(|s| *s <= 0.0) {
+        // nothing falling and nothing lying: melt has nothing to act on (this used to sweep all 810k cells every
+        // step whenever it was above freezing, i.e. most of the year)
+        if fall_cm <= 0.0 && !self.snow.iter().any(|&s| s > 0.0) {
             return;
         }
         if fall_cm > 0.0 && (wind_deg - self.shelter_dir).abs() > 20.0 {

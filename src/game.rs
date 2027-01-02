@@ -1936,13 +1936,15 @@ impl Turf {
         let die = if dormant_days > 28.0 { 0.05 * dt / 1440.0 } else { 0.0 };
         let rate = (dt / 1440.0 * 0.6).min(1.0);
         use rayon::prelude::*;
+        // the soil's part once per 25 cm cell (about six grass cells share one), the leaf litter per grass cell
+        let base: Vec<(f32, f32)> = (0..soil::SW * soil::SH).into_par_iter().with_min_len(4096).map(|si| soil.soil_factors(si)).collect();
         (&mut self.h, &mut self.health, &mut self.stripe, &self.kind).into_par_iter().enumerate().with_min_len(4096).for_each(|(i, (h, health, stripe, kind))| {
             let k = kind & 15;
             if k > MEADOW {
                 return;
             }
-            let si = soil::of_turf(i);
-            let (target, growth) = soil.turf_factors(si, leaf_age.get(i).copied().unwrap_or(0) as f32);
+            let (t0, growth) = base[soil::of_turf(i)];
+            let target = t0 * soil::leaf_factor(leaf_age.get(i).copied().unwrap_or(0) as f32);
             let hp = *health;
             *h = (*h + g * growth * (0.4 + 0.6 * hp) * if k == MEADOW { 1.3 } else { 1.0 }).min(if k == MEADOW { 700.0 } else { 300.0 });
             *stripe = (*stripe - g / 15.0).max(0.0);

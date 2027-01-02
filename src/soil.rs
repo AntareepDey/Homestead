@@ -370,6 +370,11 @@ impl Soil {
 
     /// Health target and growth factor for turf over this cell (1 = perfect).
     pub fn turf_factors(&self, i: usize, leaves_age_days: f32) -> (f32, f32) {
+        let (h, g) = self.soil_factors(i);
+        (h * leaf_factor(leaves_age_days), g)
+    }
+    /// `turf_factors` without the leaf litter (which varies per 10 cm grass cell): once per 25 cm soil cell.
+    pub fn soil_factors(&self, i: usize) -> (f32, f32) {
         let m = self.moist[i];
         let water = if m < 0.15 { 0.0 } else if m < 0.4 { (m - 0.15) / 0.25 } else if m > 1.05 { (1.35 - m).max(0.2) * 2.0 } else { 1.0 };
         let nf = (self.n[i] / 0.45).min(1.0) * (1.0 - (self.n[i] - 1.25).max(0.0) * 3.0).max(0.0); // over-fertilised burns
@@ -382,7 +387,6 @@ impl Soil {
         health *= 1.0 - (self.fungus[i] - 0.25).max(0.0) * 1.0;
         health *= 1.0 - (self.contam[i] * 2.5).min(1.0);
         health *= 1.0 - self.urine[i].min(1.0);
-        health *= 1.0 - (leaves_age_days / 25.0).min(0.9) * (leaves_age_days > 8.0) as u8 as f32;
         (health.clamp(0.0, 1.0), growth.clamp(0.0, 1.2))
     }
 
@@ -467,6 +471,10 @@ fn neighbour(i: usize, r: f32) -> usize {
     (i as i64 + o).clamp(0, (SW * SH - 1) as i64) as usize
 }
 /// Turf cell (10 cm) → soil cell (25 cm).
+/// Smothering by leaf litter lying more than 8 days (a multiplier on health; clamping commutes with it).
+pub fn leaf_factor(leaves_age_days: f32) -> f32 {
+    1.0 - (leaves_age_days / 25.0).min(0.9) * (leaves_age_days > 8.0) as u8 as f32
+}
 pub fn of_turf(t: usize) -> usize {
     let (x, z) = (t % TW, t / TW);
     (z * 2 / 5).min(SH - 1) * SW + (x * 2 / 5).min(SW - 1)

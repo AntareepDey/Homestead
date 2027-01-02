@@ -1,5 +1,6 @@
 // Game worker: owns the wasm Game, renders to the transferred OffscreenCanvas, saves to OPFS, fetches Open-Meteo.
 // Threaded build (rayon over wasm threads) when the page is cross-origin isolated, single-threaded build otherwise.
+import { av } from "./assets";
 import { CURRENT, gz, pack, readFile, writeFile } from "./save";
 
 declare const self: DedicatedWorkerGlobalScope;
@@ -33,7 +34,7 @@ function loadModel(name: "dog" | "house" | "car") {
   if (!models.has(name))
     models.set(
       name,
-      Promise.all([fetch(new URL(`./assets/${name}.bin`, import.meta.url)).then((r) => r.arrayBuffer()), rgba(`./assets/${name}_albedo.jpg`), rgba(`./assets/${name}_normal.jpg`)])
+      Promise.all([fetch(new URL(av(`./assets/${name}.bin`), import.meta.url)).then((r) => r.arrayBuffer()), rgba(av(`./assets/${name}_albedo.jpg`)), rgba(av(`./assets/${name}_normal.jpg`))])
         .then(([bin, a, n]) => ({ bin: new Uint8Array(bin), albedo: a.px, normal: n.px, size: a.size }))
         .catch((e) => (console.error(name + " assets:", e), null)),
     );
@@ -43,7 +44,7 @@ function loadModel(name: "dog" | "house" | "car") {
 // Ground textures (tools/groundbake): lawn and gravel colour, heights; packed as two RGBA layers, height in alpha.
 let ground: Promise<{ lawn: Uint8Array; gravel: Uint8Array; size: number } | null> | null = null;
 function loadGround() {
-  ground ??= Promise.all(["lawn", "gravel", "h"].map((n) => rgba(`./assets/ground_${n}.jpg`)))
+  ground ??= Promise.all(["lawn", "gravel", "h"].map((n) => rgba(av(`./assets/ground_${n}.jpg`))))
     .then(([lawn, gravel, h]) => {
       for (let i = 0; i < h.px.length; i += 4) {
         lawn.px[i + 3] = h.px[i];

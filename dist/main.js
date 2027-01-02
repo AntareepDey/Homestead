@@ -1,3 +1,10 @@
+// web/assets.ts
+var V = typeof { "assets/car_albedo.jpg": "1f921bca1b", "assets/car.bin": "bd4d94a28c", "assets/car_normal.jpg": "b3103eeced", "assets/dog_albedo.jpg": "7e10ea9b71", "assets/dog.bin": "d96e4d6048", "assets/dog_normal.jpg": "9b92bdbad5", "assets/ground_gravel.jpg": "31c14cb1c1", "assets/ground_h.jpg": "da708a9eb6", "assets/ground_lawn.jpg": "ea9a439486", "assets/house_albedo.jpg": "75325ba8e3", "assets/house.bin": "d6550cbf7c", "assets/house_normal.jpg": "bdda90c642", "assets/intro/car.jpg": "334aafee04", "assets/intro/dog.jpg": "1736959ad8", "assets/intro/dusk.jpg": "474bd7ca20", "assets/intro/garden.jpg": "e89ed06bdb", "assets/intro/night.jpg": "68d4f01538", "assets/intro/wash.jpg": "5a961f472c", "assets/intro/winter.jpg": "902ac34e0d", "assets/sfx/bark2.ogg": "b79424ee38", "assets/sfx/bark.ogg": "38de4444d8", "assets/sfx/birds.ogg": "2cf0449fe5", "assets/sfx/blower.ogg": "54b5cfc4e1", "assets/sfx/chainsaw.ogg": "d564a56f99", "assets/sfx/crickets.ogg": "afa8d33726", "assets/sfx/hedge.ogg": "b8b0b02fc0", "assets/sfx/hose.ogg": "c174e96a58", "assets/sfx/jet.ogg": "78f6a7cc99", "assets/sfx/mower_e.ogg": "6e0abb0f00", "assets/sfx/mower_p.ogg": "d55c89ef87", "assets/sfx/pull.ogg": "43f8a386c2", "assets/sfx/rain.ogg": "ae9a3730a3", "assets/sfx/rake.ogg": "2b07af3117", "assets/sfx/reel.ogg": "ae9cba0455", "assets/sfx/rider.ogg": "45fc178207", "assets/sfx/saw.ogg": "31c1e0e536", "assets/sfx/scoop.ogg": "321c44427a", "assets/sfx/scrape.ogg": "d38612104b", "assets/sfx/spade2.ogg": "4741559950", "assets/sfx/spade.ogg": "4feef2c1ca", "assets/sfx/split.ogg": "123cf3cd9d", "assets/sfx/start.ogg": "5479c15756", "assets/sfx/throw.ogg": "e66565c08c", "assets/sfx/trimmer.ogg": "c754ddacf2", "assets/sfx/washer.ogg": "46a2c66454", "assets/sfx/wind.ogg": "e90be1e43a" } === "undefined" ? {} : { "assets/car_albedo.jpg": "1f921bca1b", "assets/car.bin": "bd4d94a28c", "assets/car_normal.jpg": "b3103eeced", "assets/dog_albedo.jpg": "7e10ea9b71", "assets/dog.bin": "d96e4d6048", "assets/dog_normal.jpg": "9b92bdbad5", "assets/ground_gravel.jpg": "31c14cb1c1", "assets/ground_h.jpg": "da708a9eb6", "assets/ground_lawn.jpg": "ea9a439486", "assets/house_albedo.jpg": "75325ba8e3", "assets/house.bin": "d6550cbf7c", "assets/house_normal.jpg": "bdda90c642", "assets/intro/car.jpg": "334aafee04", "assets/intro/dog.jpg": "1736959ad8", "assets/intro/dusk.jpg": "474bd7ca20", "assets/intro/garden.jpg": "e89ed06bdb", "assets/intro/night.jpg": "68d4f01538", "assets/intro/wash.jpg": "5a961f472c", "assets/intro/winter.jpg": "902ac34e0d", "assets/sfx/bark2.ogg": "b79424ee38", "assets/sfx/bark.ogg": "38de4444d8", "assets/sfx/birds.ogg": "2cf0449fe5", "assets/sfx/blower.ogg": "54b5cfc4e1", "assets/sfx/chainsaw.ogg": "d564a56f99", "assets/sfx/crickets.ogg": "afa8d33726", "assets/sfx/hedge.ogg": "b8b0b02fc0", "assets/sfx/hose.ogg": "c174e96a58", "assets/sfx/jet.ogg": "78f6a7cc99", "assets/sfx/mower_e.ogg": "6e0abb0f00", "assets/sfx/mower_p.ogg": "d55c89ef87", "assets/sfx/pull.ogg": "43f8a386c2", "assets/sfx/rain.ogg": "ae9a3730a3", "assets/sfx/rake.ogg": "2b07af3117", "assets/sfx/reel.ogg": "ae9cba0455", "assets/sfx/rider.ogg": "45fc178207", "assets/sfx/saw.ogg": "31c1e0e536", "assets/sfx/scoop.ogg": "321c44427a", "assets/sfx/scrape.ogg": "d38612104b", "assets/sfx/spade2.ogg": "4741559950", "assets/sfx/spade.ogg": "4feef2c1ca", "assets/sfx/split.ogg": "123cf3cd9d", "assets/sfx/start.ogg": "5479c15756", "assets/sfx/throw.ogg": "e66565c08c", "assets/sfx/trimmer.ogg": "c754ddacf2", "assets/sfx/washer.ogg": "46a2c66454", "assets/sfx/wind.ogg": "e90be1e43a" };
+var av = (path) => {
+  const k = path.replace(/^\.\//, "");
+  return V[k] ? `${path}?v=${V[k]}` : path;
+};
+
 // web/save.ts
 var CURRENT = "game.homestead";
 var isCheckpoint = (n) => n.startsWith("cp-") && n.endsWith(".homestead");
@@ -843,7 +850,7 @@ function makeAudio(getVol, subtitle) {
   const seenAt = {};
   let H = {};
   async function load(name) {
-    const r = await fetch(`assets/sfx/${name}.ogg`);
+    const r = await fetch(av(`assets/sfx/${name}.ogg`));
     if (!r.ok)
       return;
     buf[name] = await ac.decodeAudioData(await r.arrayBuffer());
@@ -1234,7 +1241,7 @@ var SLIDES = [
   ["night", "Lights out", "Tomorrow: the gutters."]
 ];
 var SLIDE_MS = 7000;
-$("slides").innerHTML = SLIDES.map(([f], i) => `<div class="slide" style="background-image:url(./assets/intro/${f}.jpg);--kx:${i % 2 ? -1.6 : 1.6}%;--ky:${i % 3 ? 0.8 : -0.8}%"></div>`).join("");
+$("slides").innerHTML = SLIDES.map(([f], i) => `<div class="slide" style="background-image:url(${av(`./assets/intro/${f}.jpg`)});--kx:${i % 2 ? -1.6 : 1.6}%;--ky:${i % 3 ? 0.8 : -0.8}%"></div>`).join("");
 $("ticks").innerHTML = SLIDES.map(() => "<i></i>").join("");
 $("ticks").style.setProperty("--dur", `${SLIDE_MS}ms`);
 var slide = -1;
@@ -1368,7 +1375,7 @@ async function titleScreen() {
   freeThumbs();
   $("lastplay").hidden = !h;
   if (h) {
-    $("lastimg").src = await thumbUrl(THUMB) ?? "./assets/intro/dusk.jpg";
+    $("lastimg").src = await thumbUrl(THUMB) ?? av("./assets/intro/dusk.jpg");
     $("lastplace").textContent = h.place;
     $("lastwhen").textContent = `${h.date}${h.saved ? ` · played ${ago(h.saved)}` : ""}`;
   }

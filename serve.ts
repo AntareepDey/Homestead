@@ -15,7 +15,9 @@ const server = Bun.serve({
     const file = normalize(join(root, p));
     if (!file.startsWith(root)) return new Response("forbidden", { status: 403 });
     const f = Bun.file(file);
-    return (await f.exists()) ? new Response(f, { headers }) : new Response("not found", { status: 404, headers });
+    // like web/_headers: versioned assets never change under the same URL
+    const h = p.startsWith("/assets/") ? { ...headers, "Cache-Control": "public, max-age=31536000, immutable" } : headers;
+    return (await f.exists()) ? new Response(f, { headers: h }) : new Response("not found", { status: 404, headers });
   },
 });
 console.log(`Homestead on http://localhost:${server.port}`);

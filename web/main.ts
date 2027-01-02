@@ -1,5 +1,6 @@
 // Homestead UI thread: loading screen, title, pause menu + settings, checkpoints, input bus, diegetic HUD, phone, audio.
 // The game itself (wasm + WebGPU) runs in worker.ts on an OffscreenCanvas.
+import { av } from "./assets";
 import { CURRENT, gz, isCheckpoint, listCheckpoints, opfs, readFile, removeFile, unpack, writeFile } from "./save";
 import { makePhone } from "./phone";
 import { makePanels } from "./panels";
@@ -20,7 +21,7 @@ const SLIDES: [string, string, string][] = [
   ["night", "Lights out", "Tomorrow: the gutters."],
 ];
 const SLIDE_MS = 7000;
-$("slides").innerHTML = SLIDES.map(([f], i) => `<div class="slide" style="background-image:url(./assets/intro/${f}.jpg);--kx:${i % 2 ? -1.6 : 1.6}%;--ky:${i % 3 ? 0.8 : -0.8}%"></div>`).join("");
+$("slides").innerHTML = SLIDES.map(([f], i) => `<div class="slide" style="background-image:url(${av(`./assets/intro/${f}.jpg`)});--kx:${i % 2 ? -1.6 : 1.6}%;--ky:${i % 3 ? 0.8 : -0.8}%"></div>`).join("");
 $("ticks").innerHTML = SLIDES.map(() => "<i></i>").join("");
 $("ticks").style.setProperty("--dur", `${SLIDE_MS}ms`);
 let slide = -1, slideTimer = 0;
@@ -148,7 +149,7 @@ async function titleScreen() {
   freeThumbs();
   $("lastplay").hidden = !h;
   if (h) {
-    $<HTMLImageElement>("lastimg").src = (await thumbUrl(THUMB)) ?? "./assets/intro/dusk.jpg";
+    $<HTMLImageElement>("lastimg").src = (await thumbUrl(THUMB)) ?? av("./assets/intro/dusk.jpg");
     $("lastplace").textContent = h.place;
     $("lastwhen").textContent = `${h.date}${h.saved ? ` · played ${ago(h.saved)}` : ""}`;
   }

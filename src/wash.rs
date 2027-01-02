@@ -255,6 +255,9 @@ pub struct Surface {
     pub water: Water,
     pub dirty: Option<[usize; 4]>,
     pub chem_active: bool,
+    /// grime_rates per texel: a fixed function of the seed and position, so it's worked out once (filled on
+    /// the first daily regrowth; never saved)
+    pub rates: Vec<[f32; 4]>,
 }
 
 impl Surface {
@@ -291,6 +294,7 @@ impl Surface {
             },
             dirty: Some([0, 0, nu, nv]),
             chem_active: false,
+            rates: Vec::new(),
         }
     }
     pub fn mark(&mut self, a: [usize; 4]) {

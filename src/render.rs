@@ -305,11 +305,13 @@ pub struct Gpu {
     p_nz_mesh: wgpu::RenderPipeline,
     p_nz_ground: wgpu::RenderPipeline,
     static_vb: wgpu::Buffer,
+    static_ib: wgpu::Buffer,
     static_lot: u32,
     /// static geometry sorted into spatial tiles, frustum-culled per view and per shadow cascade
     static_chunks: Vec<Chunk>,
     hist_fmt: wgpu::TextureFormat,
     leaf_vb: wgpu::Buffer,
+    leaf_ib: wgpu::Buffer,
     chunks: Vec<Chunk>,
     dyn_vb: wgpu::Buffer,
     /// slowly changing props (plants, placed items, hedge growth…): uploaded only when rebuilt
@@ -412,6 +414,21 @@ fn bge(binding: u32, resource: wgpu::BindingResource<'_>) -> wgpu::BindGroupEntr
 }
 
 /// Foliage chunks overlapping a view: frustum (perspective) or cascade box (orthographic), as merged vertex ranges.
+/// Identical vertices stored once: (unique vertices, one index per original vertex, in order).
+fn dedup<T: bytemuck::Pod>(v: &[T]) -> (Vec<T>, Vec<u32>) {
+    let sz = std::mem::size_of::<T>();
+    let bytes: &[u8] = bytemuck::cast_slice(v);
+    let mut seen: std::collections::HashMap<&[u8], u32> = std::collections::HashMap::with_capacity(v.len() / 2);
+    let (mut out, mut idx) = (Vec::with_capacity(v.len() / 2), Vec::with_capacity(v.len()));
+    for (k, x) in v.iter().enumerate() {
+        let id = *seen.entry(&bytes[k * sz..(k + 1) * sz]).or_insert_with(|| {
+            out.push(*x);
+            out.len() as u32 - 1
+        });
+        idx.push(id);
+    }
+    (out, idx)
+}
 fn visible_ranges(chunks: &[Chunk], m: glam::Mat4, ortho_r: Option<f32>) -> Vec<(u32, u32)> {
     let rows = [m.row(0), m.row(1), m.row(2), m.row(3)];
     let planes = [rows[3] + rows[0], rows[3] - rows[0], rows[3] + rows[1], rows[3] - rows[1], rows[2], rows[3] - rows[2]];
@@ -885,8 +902,14 @@ impl Gpu {
         let g_grass = [0, 1, 2].map(|l| mk_bg(&bgl_ginst, &[bge(3, R::Buffer(wgpu::BufferBinding { buffer: &grass_buf, offset: GRASS_BASE[l] * 48, size: std::num::NonZeroU64::new(GRASS_CAP[l] * 48) }))]));
         let (geo, split, leaves, chunks, glass) = build();
         let (geo, static_chunks) = tile_static(geo, split);
-        let static_vb = device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("static"), contents: bytemuck::cast_slice(&geo), usage: wgpu::BufferUsages::VERTEX });
-        let leaf_vb = device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("leaves"), contents: bytemuck::cast_slice(&leaves), usage: wgpu::BufferUsages::VERTEX });
+        // shared corners stored once and indexed, in the original order (so vertex ranges are index ranges): the
+        // GPU's post-transform cache then runs the vertex shader (wind sway included) once per corner, not per triangle
+        let (geo_u, geo_i) = dedup(&geo);
+        let (leaves_u, leaves_i) = dedup(&leaves);
+        let static_vb = device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("static"), contents: bytemuck::cast_slice(&geo_u), usage: wgpu::BufferUsages::VERTEX });
+        let static_ib = device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("static idx"), contents: bytemuck::cast_slice(&geo_i), usage: wgpu::BufferUsages::INDEX });
+        let leaf_vb = device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("leaves"), contents: bytemuck::cast_slice(&leaves_u), usage: wgpu::BufferUsages::VERTEX });
+        let leaf_ib = device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("leaves idx"), contents: bytemuck::cast_slice(&leaves_i), usage: wgpu::BufferUsages::INDEX });
         let glass_vb = device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("glass"), contents: bytemuck::cast_slice(&glass), usage: wgpu::BufferUsages::VERTEX });
         let glass_n = glass.len() as u32;
         let dyn_vb = device.create_buffer(&wgpu::BufferDescriptor { label: None, size: 1 << 20, usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
@@ -952,8 +975,10 @@ impl Gpu {
             static_chunks,
             hist_fmt,
             static_vb,
+            static_ib,
             chunks,
             leaf_vb,
+            leaf_ib,
             dyn_vb,
             props_vb,
             props_n: 0,
@@ -1477,10 +1502,11 @@ impl Gpu {
             p.set_bind_group(0, &self.g_sg[ci], &[]);
             p.set_pipeline(&self.p_sh_mesh);
             p.set_vertex_buffer(0, self.static_vb.slice(..));
+            p.set_index_buffer(self.static_ib.slice(..), wgpu::IndexFormat::Uint32);
             let cm = glam::Mat4::from_cols_array_2d(if ci == 0 { &cascades[0] } else { &self.c1_mat });
             let lot = &self.static_chunks[..self.static_chunks.partition_point(|c| c.start < self.static_lot)]; // lot tiles sort first
             for (s0, n) in visible_ranges(lot, cm, Some(if ci == 0 { u.misc[0] } else { u.misc[1] })) {
-                p.draw(s0..s0 + n, 0..1); // only tiles inside this cascade; horizon scenery is outside both
+                p.draw_indexed(s0..s0 + n, 0, 0..1); // only tiles inside this cascade; horizon scenery is outside both
             }
             if no > 0 {
                 p.set_vertex_buffer(0, self.dyn_vb.slice(..));
@@ -1510,9 +1536,10 @@ impl Gpu {
             }
             p.set_pipeline(&self.p_sh_leaf);
             p.set_vertex_buffer(0, self.leaf_vb.slice(..));
+            p.set_index_buffer(self.leaf_ib.slice(..), wgpu::IndexFormat::Uint32);
             let cm = glam::Mat4::from_cols_array_2d(if ci == 0 { &cascades[0] } else { &self.c1_mat });
             for (s0, n) in visible_ranges(&self.chunks, cm, Some(if ci == 0 { u.misc[0] } else { u.misc[1] })) {
-                p.draw(s0..s0 + n, 0..1);
+                p.draw_indexed(s0..s0 + n, 0, 0..1);
             }
             // grass does not cast into the shadow map: blade-on-blade shadow is sub-texel; root-to-tip AO carries it
         }
@@ -1531,8 +1558,9 @@ impl Gpu {
             p.set_pipeline(&self.p_mesh);
             if sk & 8 == 0 {
                 p.set_vertex_buffer(0, self.static_vb.slice(..));
+                p.set_index_buffer(self.static_ib.slice(..), wgpu::IndexFormat::Uint32);
                 for (s0, n) in visible_ranges(&self.static_chunks, glam::Mat4::from_cols_array_2d(&u.vp), None) {
-                    p.draw(s0..s0 + n, 0..1);
+                    p.draw_indexed(s0..s0 + n, 0, 0..1);
                 }
             }
             if no > 0 {
@@ -1566,8 +1594,9 @@ impl Gpu {
             if sk & 4 == 0 {
                 p.set_pipeline(&self.p_leaf);
                 p.set_vertex_buffer(0, self.leaf_vb.slice(..));
+                p.set_index_buffer(self.leaf_ib.slice(..), wgpu::IndexFormat::Uint32);
                 for (s0, n) in visible_ranges(&self.chunks, glam::Mat4::from_cols_array_2d(&u.vp), None) {
-                    p.draw(s0..s0 + n, 0..1);
+                    p.draw_indexed(s0..s0 + n, 0, 0..1);
                 }
             }
             if sk & 1 == 0 {
@@ -1622,7 +1651,8 @@ impl Gpu {
             p.set_bind_group(0, &self.g_nz, &[]);
             p.set_pipeline(&self.p_nz_mesh);
             p.set_vertex_buffer(0, self.static_vb.slice(..));
-            p.draw(0..self.static_lot, 0..1);
+            p.set_index_buffer(self.static_ib.slice(..), wgpu::IndexFormat::Uint32);
+            p.draw_indexed(0..self.static_lot, 0, 0..1);
             p.set_pipeline(&self.p_nz_surf);
             for (_, _, _, bg) in self.surfs.iter().enumerate().filter(|(si, _)| *si != SI_CAR && !crate::wash::is_house_surf(*si) && !(10..=13).contains(si)).map(|(_, x)| x) {
                 p.set_bind_group(1, bg, &[]);

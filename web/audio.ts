@@ -2,6 +2,7 @@
 // the dog, digging and the weather, steered by the HUD (engines bog down under load, the jet follows pressure, the
 // dog is placed where he is). Procedural voices fill in for material tones, impacts, the radio, and until the
 // recordings have loaded. Subtitles for meaningful sounds.
+import { av } from "./assets";
 type Vol = { master: number; effects: number; ambience: number; music: number };
 
 export function makeAudio(getVol: () => Vol, subtitle: (s: string) => void) {
@@ -27,7 +28,7 @@ export function makeAudio(getVol: () => Vol, subtitle: (s: string) => void) {
   const seenAt: Record<string, number> = {};
   let H: any = {};
   async function load(name: string) {
-    const r = await fetch(`assets/sfx/${name}.ogg`);
+    const r = await fetch(av(`assets/sfx/${name}.ogg`));
     if (!r.ok) return;
     buf[name] = await ac!.decodeAudioData(await r.arrayBuffer());
     if (LOOPS.includes(name)) {

@@ -997,6 +997,15 @@ impl Game {
     pub fn dev_sun(&self) -> Vec<f32> {
         crate::sim::sun_dir(self.w.lat, self.w.game_min).to_array().to_vec()
     }
+    /// Dev benchmark: run `hours` of the simulation in its normal 10-minute steps, back to back; returns ms taken.
+    /// A fixed world (seed 7, a set-climate 10 May), so builds compare like for like.
+    pub fn dev_bench(&mut self, hours: f64) -> f64 {
+        let mut w = crate::sim::World::new(crate::sim::NewGame { seed: 7, mode: 1, preset: 0, lat: 52.0, lon: 0.0, city: String::new(), start_min: ((20089 + 129) * 1440 + 9 * 60) as f64 });
+        let t0 = js_sys::Date::now();
+        let t = w.game_min + hours * 60.0;
+        w.advance_to(t, 10.0);
+        js_sys::Date::now() - t0
+    }
     /// Dev: skip render passes (bit mask, see Gpu::skip) for A/B profiling.
     pub fn dev_skip(&mut self, mask: u32) {
         self.gpu.skip = mask;
