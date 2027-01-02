@@ -1,0 +1,33 @@
+Homestead sound effects. Every recording here is public domain (CC0 1.0). Attribution isn't required; listed anyway.
+Trimmed, looped (crossfaded), levelled and re-encoded to Opus for the game.
+
+Freesound (https://freesound.org), Creative Commons 0:
+  washer.ogg     "Pressure Washer startup and working.m4a"  #610802
+  jet.ogg        "Garden Hose Spraying Hitting Pavement"    #383714
+  hose.ogg       "Garden Hose Spraying"                     #383713
+  mower_p.ogg    "Lawn mower Honda HRB 475"                 #761922
+  mower_e.ogg    "electric lawn mower.wav"                  #95051
+  reel.ogg       "Mowing lawn w/ push reel mower"           #322919
+  trimmer.ogg    "Weed Eater 16bit 48kHz ZOOM R24.wav"      #322182
+  blower.ogg     "Leaf Blower.aif"                          #131623
+  chainsaw.ogg   "Chainsaw.wav"                             #118972
+  hedge.ogg      "Hedge clippers 2.wav"                     #324513
+  scrape.ogg     "Snow shovel.m4a"                          #475925
+  scoop.ogg      "metal shovel into icy snow"               #268056
+  throw.ogg      "Shovel - Sand/Gravel/Snow"                #560957
+  spade.ogg      "Digging a Hole and Shovelling Soil/Dirt 2" #384362
+  spade2.ogg     "Shovel in dirt"                           #503672
+  rake.ogg       "Raking leaves"                            #421790
+  split.ogg      "Chopping wood.wav"                        #419928
+  saw.ogg        "Hand Saw Sawing Wood"                     #383725
+  bark.ogg       "Golden_Retriever.mp3"                     #264332
+  rain.ogg       "Heavy Rain Sound - Inu Etc.mp3"           #507902
+  wind.ogg       "Strong wind"                              #344887
+  birds.ogg      "Bird call in spring.mp3"                  #364663
+  crickets.ogg   "Night Crickets Back Porch.aiff"           #333221
+
+BigSoundBank (https://bigsoundbank.com), CC0 (Joseph Sardin):
+  bark2.ogg      "Barking Dog #2"            2954
+  pull.ogg       "Mower attempts to start"   0762
+  start.ogg      "Mower start"               0764
+  rider.ogg      "Lawn tractors #2"          1768

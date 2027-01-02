@@ -40,7 +40,7 @@ fn bake_blade(cx: i32, cz: i32, b: u32, lod: u32, nc: vec2<f32>, t: vec4<u32>) -
   let wide = nc.y / nc.x * sat(nc.x - f32(b)); // the cell's last blade fades out by narrowing
   let w0 = (0.003 + 0.0026 * hash2(seed + 9.0)) * wide;
   // lean: mower stripes, clump, randomness, wind gusts, flutter, trampling
-  let ss = f32(t.b & 63u) / 63.0;
+  let ss = f32(t.b & 31u) / 31.0;
   var lean = stripe_dir(t.b >> 6u) * ss * 0.55 + (hash22(vec2(vc.y, 1.0)) - 0.5) * 0.45 + (jit - 0.5) * 0.3;
   let tm = u.cam.w; let wv = u.env.z / 40.0;
   let gust = smoothstep(0.35, 0.8, fbm2(base * 0.11 - wind_dir() * tm * (0.3 + wv * 0.7)));
@@ -76,7 +76,7 @@ fn bake_blade(cx: i32, cz: i32, b: u32, lod: u32, nc: vec2<f32>, t: vec4<u32>) -
   if weed == 2u { c = vec3(0.09, 0.22, 0.07); hh0 = min(h, 0.05); if hash2(seed + 12.0) < 0.15 { flower = 2.0; } }
   if weed == 3u { c = mix(c, vec3(0.3, 0.36, 0.1), 0.6); hh0 = min(h, 0.025); }
   // a dull mower blade leaves grey-white torn tips
-  if (t.a & 128u) != 0u { c = mix(c, vec3(0.5, 0.5, 0.42), 0.35); }
+  if (t.b & 32u) != 0u { c = mix(c, vec3(0.5, 0.5, 0.42), 0.35); }
   var hh = hh0;
   if t.r > 110u && hash2(seed + 21.0) < 0.05 { flower = 3.5; hh = h * 1.35; } // seed heads in long grass
   let packed = pack4x8unorm(vec4(min(c * 2.0, vec3(1.0)), (flower + 0.5) / 4.0));
@@ -144,7 +144,8 @@ fn blade_vertex(bd: BladeData, vi: u32) -> Blade {
   // width: narrow sheath at the base, near-parallel sides, long taper to a sharp tip
   let width = bd.b.w * pow(max(1.0 - s * s * s, 0.0), 0.7) * (0.7 + 0.3 * smoothstep(0.0, 0.12, s));
   var o: Blade;
-  o.p = vec3(bd.a.x, 0.0, bd.a.y) + pos + side * xs * width;
+  // lying snow buries the sward: blades stand in it up to its depth (a 36 cm blizzard hides the lawn)
+  o.p = vec3(bd.a.x, -u.env.x * 0.009, bd.a.y) + pos + side * xs * width;
   var nrm = normalize(cross(tng, side));
   if dot(nrm.xz, u.cam.xz - bd.a.xy) < 0.0 { nrm = -nrm; }
   // V-shaped cross-section: the two halves face slightly outward
@@ -202,7 +203,16 @@ struct GrOut {
   let l = u.light.xyz;
   let vis = in.a.x;
   // lighter midrib, darker translucent edges
-  let col = in.col * (1.0 + 0.18 * smoothstep(0.3, 0.0, abs(in.xs)) - 0.12 * smoothstep(0.7, 1.0, abs(in.xs)));
+  var col = in.col * (1.0 + 0.18 * smoothstep(0.3, 0.0, abs(in.xs)) - 0.12 * smoothstep(0.7, 1.0, abs(in.xs)));
+  // autumn litter lies in the sward, not under it: the lower blade reads as leaves, the tips poke through
+  let lit = leaves_at(in.w.xz);
+  if lit > 0.05 {
+    let vl = voronoi(in.w.xz * 9.0 + vec2(lit * 3.0));
+    let lc = mix(mix(vec3(0.45, 0.2, 0.06), vec3(0.62, 0.42, 0.1), vl.y), vec3(0.35, 0.25, 0.12), step(0.7, vl.y));
+    let depth = sat(lit * 1.2) * 0.92;
+    let under = smoothstep(depth, depth - 0.25, in.a.z) * mix(0.65, 1.0, smoothstep(0.6, 0.3, vl.x));
+    col = mix(col, srgb(lc * (0.75 + 0.4 * hash2(floor(in.w.xz * 9.0)))), under);
+  }
   var c = brdf_direct(col, vec3(0.035), 0.42, n, v, l) * u.light_rad.rgb * vis; // waxy cuticle: a soft sheen
   // translucency: backlit blades glow
   let back = (pow(sat(dot(-v, l)), 4.0) * 0.7 + 0.1) * sat(-dot(n, l) + 0.3) * in.a.z;

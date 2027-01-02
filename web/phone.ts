@@ -10,6 +10,24 @@ type Deps = {
   takePhoto: () => void;
 };
 const esc = (s: unknown) => String(s ?? "").replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`);
+/** One row per crop and stage in a bed ("Cabbage ×24 · seedling · 3 ripe · slugs on 2"), not one per plant. */
+function plantRows(plants: any[]) {
+  const groups = new Map<string, { n: number; ripe: number; pests: Map<number, number> }>();
+  for (const pl of plants) {
+    const k = `${pl[0]}|${pl[1]}`;
+    const g = groups.get(k) ?? { n: 0, ripe: 0, pests: new Map() };
+    g.n++;
+    if (pl[2] >= 0.95) g.ripe++;
+    if (pl[4]) g.pests.set(pl[4], (g.pests.get(pl[4]) ?? 0) + 1);
+    groups.set(k, g);
+  }
+  const PEST = ["", "aphids", "slugs", "caterpillars", "birds", "rabbits"];
+  return [...groups].map(([k, g]) => {
+    const [name, stage] = k.split("|");
+    const extra = [g.ripe ? `${g.ripe} ripe!` : "", ...[...g.pests].map(([p, n]) => `${PEST[p]} on ${n}`)].filter(Boolean).join(" · ");
+    return `<div class="row"><span style="flex:1">${esc(name)}${g.n > 1 ? ` ×${g.n}` : ""}</span><span class="muted">${esc(stage)}${extra ? " · " + extra : ""}</span></div>`;
+  }).join("");
+}
 
 const CSS = `
 #phone { position: fixed; right: 3.5%; bottom: 4%; width: 354px; height: 760px; scale: var(--ps, 1); transform-origin: 100% 100%; background: linear-gradient(145deg, #2b2d31, #0c0d0f 40%, #1b1c1f);
@@ -368,11 +386,11 @@ export function makePhone(d: Deps) {
       const gh = g.gh;
       return view("Garden", `
         <div class="pc"><b>Greenhouse</b> ${gh.t.toFixed(1)}°C · humidity ${(gh.rh * 100).toFixed(0)}%${gh.mildew > 0.3 ? " · ⚠ mildew risk" : ""}${gh.broken_panes ? ` · ${gh.broken_panes} cracked panes` : ""}
-          ${[["vents", "Vents open", gh.vents], ["heater", "Heater", gh.heater], ["auto", "Auto vents", gh.auto_vents]].map(([k, t, on]) => `<label class="row" style="cursor:pointer"><span style="flex:1">${t}</span><input type="checkbox" data-gh="${k}" ${on ? "checked" : ""}></label>`).join("")}</div>
+          ${[["vents", "Vents", gh.vents], ["heater", "Heater", gh.heater], ["auto", "Auto vents", gh.auto_vents]].map(([k, t, on]) => `<label class="row" style="cursor:pointer"><span style="flex:1">${t}</span><input type="checkbox" data-gh="${k}" ${on ? "checked" : ""}></label>`).join("")}</div>
         <div class="pc"><b>Compost</b> ${g.compost.greens.toFixed(0)} kg greens · ${g.compost.browns.toFixed(0)} kg browns · ${g.compost.done.toFixed(0)} kg ready · ${g.compost.heat.toFixed(0)}°C
           <div class="muted">Aim for about two parts browns (leaves) to one part greens (clippings). Turn it at the bins (E).</div></div>
         ${g.beds.map((b: any) => `<div class="pc"><b>${esc(b.name)}</b> <span class="muted">soil ${(b.moist * 100).toFixed(0)}% · weeds ${(b.weeds * 100).toFixed(0)}%${b.mulch > 0.2 ? " · mulched" : ""}</span>
-          ${b.plants.map((pl: any) => `<div class="row"><span style="flex:1">${esc(pl[0])}</span><span class="muted">${esc(pl[1])}${pl[2] >= 0.95 ? " · ripe!" : ""}${pl[4] ? [" ", " · aphids", " · slugs", " · caterpillars", " · birds", " · rabbits"][pl[4]] : ""}</span></div>`).join("") || `<div class="muted">Empty — plant with the seeds tool.</div>`}
+          ${plantRows(b.plants) || `<div class="muted">Empty — plant with the seeds tool.</div>`}
           <div class="acts"><button data-mulch="${b.i}">Mulch</button><button data-comp="${b.i}">Compost</button><button data-net="${b.i}">Net</button><button data-fence="${b.i}">Fence</button></div></div>`).join("")}
         ${g.sprinklers.length ? `<div class="pc"><b>Sprinkler timers</b>${g.sprinklers.map((sp: any) => `<div class="row">#${sp[0]} start <input type="number" min="0" max="23" value="${sp[1]}" data-sph="${sp[0]}" style="width:3.5em">:00 for <input type="number" min="0" max="240" value="${sp[2]}" data-spm="${sp[0]}" style="width:4em"> min <label><input type="checkbox" data-spon="${sp[0]}" ${sp[3] ? "checked" : ""}> on</label></div>`).join("")}<div class="muted">Water in the morning: evening watering breeds fungus.</div></div>` : ""}
         ${g.robot[0] ? `<div class="pc"><b>Robot mower</b> <button class="btn" data-robot style="padding:3px 8px">Start schedule (every other evening)</button></div>` : ""}

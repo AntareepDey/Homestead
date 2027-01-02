@@ -16,6 +16,9 @@ struct Opts {
     lon: Option<f32>,
     city: String,
     start_min: f64,
+    /// Realistic mode: if it's dark there now, move in an hour after the next sunrise.
+    #[serde(default)]
+    morning: bool,
 }
 
 #[wasm_bindgen]
@@ -132,7 +135,9 @@ impl Game {
             _ => {
                 let o: Opts = serde_json::from_str(&opts).map_err(|e| JsValue::from_str(&e.to_string()))?;
                 let preset = o.preset.min(CLIMATES.len() - 1);
-                World::new(NewGame { seed: o.seed, mode: o.mode, preset, lat: o.lat.unwrap_or(CLIMATES[preset].lat), lon: o.lon.unwrap_or(0.0), city: o.city, start_min: o.start_min })
+                let lat = o.lat.unwrap_or(CLIMATES[preset].lat);
+                let start_min = if o.morning { crate::sim::arrival(lat, o.start_min) } else { o.start_min };
+                World::new(NewGame { seed: o.seed, mode: o.mode, preset, lat, lon: o.lon.unwrap_or(0.0), city: o.city, start_min })
             }
         };
         step(0.55, "Building the house and the GPU pipelines");
@@ -256,7 +261,7 @@ impl Game {
             fx: [self.w.env.frost, self.w.env.frost_melt, if self.w.overlay { if self.cb { 2.0 } else { 1.0 } } else { 0.0 }, self.w.snow],
             wind: [wx, wz, hr.wind, (((self.w.game_min - self.w.epoch) * 60.0) % 1.0e6) as f32],
             season: [autumn, leaves, blossom, self.w.plant_damage],
-            dig: self.w.dig.as_ref().map_or([1.0, 1.0, 0.0, 0.0], |d| [d.x0, d.z0, d.x0 + 2.0, d.z0 + 2.0]),
+            dig: self.w.dig.as_ref().map_or([1.0, 1.0, 0.0, 0.0], |d| d.open_rect()),
         };
         let sp = vp * (eye + sun * 1000.0).extend(1.0);
         let (sun_uv, sun_on) = if sp.w > 0.0 { (glam::Vec2::new(sp.x / sp.w * 0.5 + 0.5, 0.5 - sp.y / sp.w * 0.5), ((sun.y + 0.02) * 6.0).clamp(0.0, 1.0) * (1.0 - cloud * 0.7)) } else { (glam::Vec2::ZERO, 0.0) };
@@ -303,10 +308,21 @@ impl Game {
                 2 => crate::props::mower(&mut op, &self.w),
                 3 => {
                     // snow shovel: wide scoop at the end of a long shaft
-                    let blade = self.w.pos + fwd * 1.0 + Vec3::Y * 0.08;
+                    let blade = self.w.pos + fwd * 0.75 + Vec3::Y * 0.02;
                     rod(&mut op, blade + Vec3::Y * 0.1, hand, 0.016, m([0.45, 0.3, 0.15], M_WOOD));
                     push_box(&mut op, blade, [fwd * 0.17, right * 0.26, Vec3::Y * 0.012], m([0.1, 0.25, 0.6], M_PAINT));
                     push_box(&mut op, blade + fwd * -0.16 + Vec3::Y * 0.08, [fwd * 0.012, right * 0.26, Vec3::Y * 0.08], m([0.1, 0.25, 0.6], M_PAINT));
+                    // the load: a mound of snow on the blade, heaped against the back plate
+                    let f = (self.w.x.shovel_load / 0.045).clamp(0.0, 1.0);
+                    if f > 0.02 {
+                        // three overlapping domes across the blade, heaped toward the back plate
+                        let hgt = 0.04 + 0.16 * f;
+                        let c = blade + fwd * (-0.16 + 0.12 * f.sqrt()) + Vec3::Y * 0.012;
+                        for (k, s) in [-0.15f32, 0.0, 0.15].into_iter().enumerate() {
+                            let h = hgt * if k == 1 { 1.0 } else { 0.75 };
+                            push_cyl(&mut op, c + right * s, c + right * s + Vec3::Y * h, 0.1 + 0.06 * f, 0.03, 10, m([0.93, 0.95, 0.98], M_RENDER));
+                        }
+                    }
                 }
                 4 => {
                     // push spreader: hopper on two wheels
@@ -336,6 +352,33 @@ impl Game {
                         rod(&mut op, pair[0] + Vec3::Y * 0.012, pair[1] + Vec3::Y * 0.012, 0.012, hc);
                     }
                 }
+            }
+        }
+        // the butterfly: two pairs of wings on a dark body, beating in flight, opening and closing slowly at rest
+        let fly = &self.w.x.life.fly;
+        if fly.here() && fly.p.distance(eye) < 40.0 {
+            let h = Vec3::new(fly.v.x, 0.0, fly.v.z).normalize_or(Vec3::new((fly.t * 0.3).cos(), 0.0, (fly.t * 0.3).sin()));
+            let side = h.cross(Vec3::Y);
+            let resting = fly.v.length_squared() < 1e-4;
+            let flap = if resting { 0.55 + 0.45 * (fly.t * 1.6).sin() } else { (fly.t * 52.0).sin() * 1.1 + 0.2 };
+            let body = fly.p;
+            crate::props::blob(&mut op, body, Vec3::new(0.006, 0.006, 0.006) + h.abs() * 0.012, m([0.08, 0.06, 0.05], M_RUBBER));
+            for sg in [1.0f32, -1.0] {
+                // rotate the wing plane about the body axis: up at +flap, level at 0
+                let out = (side * sg * flap.cos() + Vec3::Y * flap.sin()).normalize();
+                let (fore, hind) = (m([0.93, 0.42, 0.08], M_TRIM), m([0.75, 0.3, 0.06], M_TRIM));
+                for (a, b, c, d, col) in [
+                    (body + h * 0.004, body + h * 0.02, body + h * 0.03 + out * 0.045, body + out * 0.05, fore),
+                    (body - h * 0.002, body + out * 0.038, body - h * 0.03 + out * 0.03, body - h * 0.018, hind),
+                ] {
+                    let n = (b - a).cross(d - a).normalize_or(Vec3::Y);
+                    for (q, nn) in [(a, n), (b, n), (c, n), (a, n), (c, n), (d, n), (a, -n), (c, -n), (b, -n), (a, -n), (d, -n), (c, -n)] {
+                        op.push(V { p: q.to_array(), n: nn.to_array(), c: col });
+                    }
+                }
+                // a dark tip on the forewing
+                let tip = body + h * 0.028 + out * 0.045;
+                crate::props::blob(&mut op, tip, Vec3::splat(0.006), m([0.1, 0.07, 0.05], M_RUBBER));
             }
         }
         let mut debris: Vec<&crate::env::Debris> = self.w.env.debris.iter().collect();
@@ -727,7 +770,7 @@ impl Game {
         let dir = glam::Vec2::new(look.x, look.z).normalize_or_zero();
         let from = glam::Vec2::new(self.w.pos.x, self.w.pos.z);
         // a throw that would land on a building stops short of it, where the dog can reach it
-        let land = (0..=24).rev().map(|k| from + dir * (k as f32 * 0.5)).find(|p| !crate::life::indoors(*p)).unwrap_or(from);
+        let land = (0..=24).rev().map(|k| from + dir * (k as f32 * 0.5)).find(|p| !crate::life::blocked(*p)).unwrap_or(from);
         if let Some(d) = self.w.x.life.dog.as_mut() {
             d.ball = Some((land.x.clamp(1.0, 134.0), land.y.clamp(1.0, 58.0)));
             d.bond = (d.bond + 0.03).min(1.0);
@@ -756,11 +799,15 @@ impl Game {
         self.w.x.robot_next = self.w.game_min.max((self.w.game_min / 1440.0).floor() * 1440.0 + 20.0 * 60.0);
     }
     pub fn compost_spread(&mut self, bed: usize) -> String {
+        // the heap's own compost first, then a bag of multipurpose from the shed
         let c = &mut self.w.x.garden.compost;
-        if c.done < 10.0 {
-            return "Not enough finished compost yet".into();
+        let bag = c.done < 10.0;
+        if bag && !self.w.x.eco.take("compost_bag", 1.0) {
+            return "Not enough finished compost yet (or buy a bag of multipurpose compost)".into();
         }
-        c.done -= 10.0;
+        if !bag {
+            c.done -= 10.0;
+        }
         if let Some(b) = self.w.x.garden.beds.get_mut(bed) {
             b.om = (b.om + 0.1).min(1.0);
             b.n = (b.n + 0.15).min(1.0);
@@ -920,6 +967,15 @@ impl Game {
     /// The car's mesh and texture arrays (tools/carbake), fetched and decoded by the worker.
     pub fn set_car_assets(&mut self, bin: &[u8], albedo: &[u8], normal: &[u8], size: u32) {
         self.gpu.set_car_assets(bin, albedo, normal, size);
+    }
+    /// Dev: put the butterfly at (x, z) (x < 0: leave it), and read where it is: [x, y, z, seconds left].
+    pub fn dev_fly(&mut self, x: f32, z: f32) -> Vec<f32> {
+        let f = &mut self.w.x.life.fly;
+        if x >= 0.0 {
+            f.p = Vec3::new(x, 1.0, z);
+            f.life = f.life.max(120.0);
+        }
+        vec![f.p.x, f.p.y, f.p.z, f.life]
     }
     /// Dev: place and pose the dog (photos and checks). state indexes life::DOG_STATES.
     /// `to` (optional [x, z]) sends it walking there, for watching the gait.

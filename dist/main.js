@@ -45,6 +45,25 @@ async function listCheckpoints() {
 
 // web/phone.ts
 var esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`);
+function plantRows(plants) {
+  const groups = new Map;
+  for (const pl of plants) {
+    const k = `${pl[0]}|${pl[1]}`;
+    const g = groups.get(k) ?? { n: 0, ripe: 0, pests: new Map };
+    g.n++;
+    if (pl[2] >= 0.95)
+      g.ripe++;
+    if (pl[4])
+      g.pests.set(pl[4], (g.pests.get(pl[4]) ?? 0) + 1);
+    groups.set(k, g);
+  }
+  const PEST = ["", "aphids", "slugs", "caterpillars", "birds", "rabbits"];
+  return [...groups].map(([k, g]) => {
+    const [name, stage] = k.split("|");
+    const extra = [g.ripe ? `${g.ripe} ripe!` : "", ...[...g.pests].map(([p, n]) => `${PEST[p]} on ${n}`)].filter(Boolean).join(" · ");
+    return `<div class="row"><span style="flex:1">${esc(name)}${g.n > 1 ? ` ×${g.n}` : ""}</span><span class="muted">${esc(stage)}${extra ? " · " + extra : ""}</span></div>`;
+  }).join("");
+}
 var CSS = `
 #phone { position: fixed; right: 3.5%; bottom: 4%; width: 354px; height: 760px; scale: var(--ps, 1); transform-origin: 100% 100%; background: linear-gradient(145deg, #2b2d31, #0c0d0f 40%, #1b1c1f);
   border-radius: 13% / 6.2%; padding: 11px; box-shadow: 0 30px 70px #000c, inset 0 0 0 2px #45474c, inset 0 0 0 4px #111; animation: ph-in .28s cubic-bezier(.2,.9,.3,1.1);
@@ -407,11 +426,11 @@ function makePhone(d) {
       const gh = g.gh;
       return view("Garden", `
         <div class="pc"><b>Greenhouse</b> ${gh.t.toFixed(1)}°C · humidity ${(gh.rh * 100).toFixed(0)}%${gh.mildew > 0.3 ? " · ⚠ mildew risk" : ""}${gh.broken_panes ? ` · ${gh.broken_panes} cracked panes` : ""}
-          ${[["vents", "Vents open", gh.vents], ["heater", "Heater", gh.heater], ["auto", "Auto vents", gh.auto_vents]].map(([k, t, on]) => `<label class="row" style="cursor:pointer"><span style="flex:1">${t}</span><input type="checkbox" data-gh="${k}" ${on ? "checked" : ""}></label>`).join("")}</div>
+          ${[["vents", "Vents", gh.vents], ["heater", "Heater", gh.heater], ["auto", "Auto vents", gh.auto_vents]].map(([k, t, on]) => `<label class="row" style="cursor:pointer"><span style="flex:1">${t}</span><input type="checkbox" data-gh="${k}" ${on ? "checked" : ""}></label>`).join("")}</div>
         <div class="pc"><b>Compost</b> ${g.compost.greens.toFixed(0)} kg greens · ${g.compost.browns.toFixed(0)} kg browns · ${g.compost.done.toFixed(0)} kg ready · ${g.compost.heat.toFixed(0)}°C
           <div class="muted">Aim for about two parts browns (leaves) to one part greens (clippings). Turn it at the bins (E).</div></div>
         ${g.beds.map((b) => `<div class="pc"><b>${esc(b.name)}</b> <span class="muted">soil ${(b.moist * 100).toFixed(0)}% · weeds ${(b.weeds * 100).toFixed(0)}%${b.mulch > 0.2 ? " · mulched" : ""}</span>
-          ${b.plants.map((pl) => `<div class="row"><span style="flex:1">${esc(pl[0])}</span><span class="muted">${esc(pl[1])}${pl[2] >= 0.95 ? " · ripe!" : ""}${pl[4] ? [" ", " · aphids", " · slugs", " · caterpillars", " · birds", " · rabbits"][pl[4]] : ""}</span></div>`).join("") || `<div class="muted">Empty — plant with the seeds tool.</div>`}
+          ${plantRows(b.plants) || `<div class="muted">Empty — plant with the seeds tool.</div>`}
           <div class="acts"><button data-mulch="${b.i}">Mulch</button><button data-comp="${b.i}">Compost</button><button data-net="${b.i}">Net</button><button data-fence="${b.i}">Fence</button></div></div>`).join("")}
         ${g.sprinklers.length ? `<div class="pc"><b>Sprinkler timers</b>${g.sprinklers.map((sp) => `<div class="row">#${sp[0]} start <input type="number" min="0" max="23" value="${sp[1]}" data-sph="${sp[0]}" style="width:3.5em">:00 for <input type="number" min="0" max="240" value="${sp[2]}" data-spm="${sp[0]}" style="width:4em"> min <label><input type="checkbox" data-spon="${sp[0]}" ${sp[3] ? "checked" : ""}> on</label></div>`).join("")}<div class="muted">Water in the morning: evening watering breeds fungus.</div></div>` : ""}
         ${g.robot[0] ? `<div class="pc"><b>Robot mower</b> <button class="btn" data-robot style="padding:3px 8px">Start schedule (every other evening)</button></div>` : ""}
@@ -816,6 +835,51 @@ function makeAudio(getVol, subtitle) {
   let rain;
   let crickets;
   let radio = null;
+  const buf = {};
+  const LOOPS = ["washer", "jet", "hose", "mower_p", "mower_e", "reel", "rider", "trimmer", "blower", "chainsaw", "hedge", "scrape", "rake", "rain", "wind", "birds", "crickets"];
+  const AMB = new Set(["rain", "wind", "birds", "crickets"]);
+  const BANKS = { bark: [0, 0.85, 1.6, 2.38], bark2: [0, 0.77, 1.54], spade: [0, 0.83, 1.64, 2.48], spade2: [0, 0.8, 1.61, 2.39], pull: [0, 1.15, 2.15, 3.1], start: [0, 3.15], scoop: [0, 0.92, 1.82, 2.73], throw: [0, 1.1], split: [0, 0.85, 1.69, 2.52], saw: [0, 1.45, 2.9] };
+  const voice = {};
+  const seenAt = {};
+  let H = {};
+  async function load(name) {
+    const r = await fetch(`assets/sfx/${name}.ogg`);
+    if (!r.ok)
+      return;
+    buf[name] = await ac.decodeAudioData(await r.arrayBuffer());
+    if (LOOPS.includes(name)) {
+      const s = ac.createBufferSource();
+      s.buffer = buf[name];
+      s.loop = true;
+      const g = ac.createGain();
+      g.gain.value = 0;
+      s.connect(g).connect(AMB.has(name) ? bus.ambience : bus.effects);
+      s.start(0, Math.random() * buf[name].duration);
+      voice[name] = { s, g };
+    }
+  }
+  function sample(bank, vol, rate = 1, pan = 0) {
+    const b = buf[bank], o = BANKS[bank];
+    if (!ac || !b || !o)
+      return false;
+    const k = Math.floor(Math.random() * (o.length - 1));
+    const s = ac.createBufferSource();
+    s.buffer = b;
+    s.playbackRate.value = rate * (0.94 + Math.random() * 0.12);
+    const g = ac.createGain();
+    g.gain.value = vol;
+    const p = ac.createStereoPanner();
+    p.pan.value = Math.max(-1, Math.min(1, pan));
+    s.connect(g).connect(p).connect(bus.effects);
+    s.start(ac.currentTime, o[k], o[k + 1] - o[k] - 0.2);
+    return true;
+  }
+  function place(x, z) {
+    const [px, pz, yaw] = H.pos ?? [x, z, 0];
+    const dx = x - px, dz = z - pz, d = Math.hypot(dx, dz);
+    const pan = d > 0.5 ? (dx * -Math.sin(yaw) + dz * Math.cos(yaw)) / d : 0;
+    return [1 / (1 + d / 4), pan * 0.8];
+  }
   function noiseSrc() {
     const s = ac.createBufferSource();
     s.buffer = noise;
@@ -886,6 +950,8 @@ function makeAudio(getVol, subtitle) {
     co.start();
     lfo.start();
     crickets = { o: co, lfo, g: cg };
+    for (const n of [...LOOPS, ...Object.keys(BANKS)])
+      load(n).catch(() => {});
   }
   function blip(freq, dur, type, vol, glide = 0) {
     if (!ac)
@@ -937,7 +1003,17 @@ function makeAudio(getVol, subtitle) {
     split: [() => (thump(1200, 0.08, 0.5), thump(200, 0.3, 0.4)), "[log splits]"],
     saw: [() => thump(3000, 0.25, 0.2), ""],
     hedge: [() => thump(4000, 0.08, 0.15), ""],
-    shutter: [() => (thump(5000, 0.03, 0.4), setTimeout(() => thump(3000, 0.04, 0.3), 60)), "[shutter]"]
+    shutter: [() => (thump(5000, 0.03, 0.4), setTimeout(() => thump(3000, 0.04, 0.3), 60)), "[shutter]"],
+    backfill: [() => thump(500, 0.2, 0.4), ""],
+    throw: [() => thump(400, 0.25, 0.4), "[snow thrown aside]"]
+  };
+  const SAMPLED = {
+    spade: [["spade", "spade2"], 0.9, 1],
+    backfill: [["spade", "spade2"], 0.6, 0.85],
+    pull: [["pull"], 0.8, 1],
+    split: [["split"], 0.9, 1],
+    saw: [["saw"], 0.6, 1],
+    throw: [["throw", "scoop"], 0.8, 1]
   };
   const lastShot = {};
   function shot(name) {
@@ -948,7 +1024,15 @@ function makeAudio(getVol, subtitle) {
     if (now - (lastShot[name] ?? 0) < 0.08)
       return;
     lastShot[name] = now;
-    s[0]();
+    const smp = SAMPLED[name];
+    let played = false;
+    if (name === "bark" && H.dog) {
+      const [vol, pan] = place(H.dog.x, H.dog.z);
+      played = sample(Math.random() < 0.6 ? "bark" : "bark2", 1.1 * vol, 1, pan);
+    } else if (smp)
+      played = sample(smp[0][Math.floor(Math.random() * smp[0].length)], smp[1], smp[2]);
+    if (!played)
+      s[0]();
     if (s[1])
       subtitle(s[1]);
   }
@@ -1027,56 +1111,96 @@ function makeAudio(getVol, subtitle) {
     bus.effects.gain.setTargetAtTime(on * v.effects, t, 0.1);
     bus.ambience.gain.setTargetAtTime(on * v.ambience, t, 0.3);
     bus.music.gain.setTargetAtTime(on * v.music * (1 - env.ducking * 0.7), t, 0.2);
+    H = h;
+    for (const n of h.sounds ?? [])
+      seenAt[n] = t;
+    const heard = (n, hold = 0.25) => t - (seenAt[n] ?? -9) < hold;
+    const want = {};
+    const has = (n) => !!voice[n];
     const MAT_HZ = [1500, 1700, 2600, 1300, 1200, 1200, 3800, 900, 950, 3200, 1000];
     const p = Math.min((h.spray_p ?? 0) / 0.15, 1);
-    spray.g.gain.setTargetAtTime(p * 0.3, t, 0.05);
+    const near = 1.15 - Math.min(h.spray_dist ?? 0, 4) * 0.08;
+    const jetOn = h.tool_id === 1 && (h.busy || p > 0);
+    want.jet = [jetOn ? 0.18 + 0.32 * p : 0, 0.85 + 0.25 * p * near];
+    spray.g.gain.setTargetAtTime(p * (has("jet") ? 0.12 : 0.3), t, 0.05);
     spray.f.frequency.setTargetAtTime((MAT_HZ[h.spray_mat ?? 0] ?? 1400) * (1.2 - Math.min(h.spray_dist ?? 0, 4) * 0.1), t, 0.05);
     let hz = 0, gain = 0, cutoff = 500, wh = 0, whHz = 0;
-    if (h.tool_id === 1 && h.busy) {
-      hz = h.gas ? 38 : 95;
-      gain = h.gas ? 0.12 : 0.05;
+    if (h.tool_id === 1 && (h.busy || p > 0)) {
+      want.washer = [h.gas ? 0.35 : 0.3, h.gas ? 0.78 : 1];
+      if (h.gas || !has("washer"))
+        hz = h.gas ? 38 : 95, gain = (h.gas ? 0.12 : 0.05) * (has("washer") ? 0.4 : 1);
     }
     if (h.tool_id === 2) {
       const load = Math.min(h.mow_load ?? 0, 2.5);
+      const sag = 1 - Math.min(load, 1.5) * 0.12;
       if (h.mow_power === 2 && h.engine) {
-        hz = (h.mowing ? 55 : 32) * (1 - Math.min(load, 1.5) * 0.18);
-        gain = h.mowing ? 0.16 : 0.08;
-        cutoff = 700 - load * 120;
+        want[h.riding ? "rider" : "mower_p"] = [h.mowing ? 0.5 : 0.3, (h.mowing ? 1 : 0.8) * sag];
+        if (!has("mower_p"))
+          hz = (h.mowing ? 55 : 32) * (1 - Math.min(load, 1.5) * 0.18), gain = h.mowing ? 0.16 : 0.08, cutoff = 700 - load * 120;
       } else if (h.mow_power === 1 && h.mowing) {
-        wh = 0.05;
-        whHz = 1100 * (1 - Math.min(load, 1.5) * 0.15);
-        hz = 190 * (1 - load * 0.1);
-        gain = 0.03;
+        want.mower_e = [0.35, sag];
+        if (!has("mower_e"))
+          wh = 0.05, whHz = 1100 * (1 - Math.min(load, 1.5) * 0.15), hz = 190 * (1 - load * 0.1), gain = 0.03;
       } else if (h.mow_power === 0 && h.mowing) {
-        hiss.f.frequency.setTargetAtTime(4500, t, 0.05);
-        hiss.g.gain.setTargetAtTime(0.06, t, 0.05);
+        want.reel = [0.45, 1];
       }
     }
-    if ((h.sounds ?? []).includes("trimmer"))
+    if (heard("trimmer"))
+      want.trimmer = [0.4, 1];
+    if (heard("chainsaw", 0.6))
+      want.chainsaw = [0.5, 1];
+    if (heard("hedge_e", 0.3))
+      want.hedge = [0.4, 1];
+    if (heard("blower"))
+      want.blower = [0.45, 1];
+    if (heard("hose"))
+      want.hose = [0.35, 1];
+    if (heard("shovel"))
+      want.scrape = [0.45, 1];
+    if (heard("rake", 0.4))
+      want.rake = [0.5, 1];
+    if (!has("trimmer") && heard("trimmer"))
       hz = 120, gain = 0.1, cutoff = 2500;
-    if ((h.sounds ?? []).includes("chainsaw"))
+    if (!has("chainsaw") && heard("chainsaw", 0.6))
       hz = 140, gain = 0.18, cutoff = 3000;
-    if ((h.sounds ?? []).includes("blower")) {
-      hiss.f.frequency.setTargetAtTime(1200, t, 0.05);
-      hiss.g.gain.setTargetAtTime(0.18, t, 0.05);
-    } else if ((h.sounds ?? []).includes("hose")) {
-      hiss.f.frequency.setTargetAtTime(3500, t, 0.05);
-      hiss.g.gain.setTargetAtTime(0.07, t, 0.05);
-    } else if (!(h.tool_id === 2 && h.mow_power === 0 && h.mowing))
-      hiss.g.gain.setTargetAtTime(0, t, 0.15);
+    let hissHz = 0, hissG = 0;
+    if (!has("blower") && heard("blower"))
+      hissHz = 1200, hissG = 0.18;
+    else if (!has("hose") && heard("hose"))
+      hissHz = 3500, hissG = 0.07;
+    else if (!has("reel") && h.tool_id === 2 && h.mow_power === 0 && h.mowing)
+      hissHz = 4500, hissG = 0.06;
+    if (hissHz)
+      hiss.f.frequency.setTargetAtTime(hissHz, t, 0.05);
+    hiss.g.gain.setTargetAtTime(hissG, t, hissG ? 0.05 : 0.15);
     motor.o.frequency.setTargetAtTime(Math.max(hz, 1), t, 0.12);
     motor.o2.frequency.setTargetAtTime(Math.max(hz * 0.5, 1), t, 0.12);
     motor.f.frequency.setTargetAtTime(cutoff, t, 0.1);
     motor.g.gain.setTargetAtTime(gain, t, 0.12);
     whine.o.frequency.setTargetAtTime(Math.max(whHz, 1), t, 0.1);
     whine.g.gain.setTargetAtTime(wh, t, 0.1);
-    wind.g.gain.setTargetAtTime(Math.min(env.wind / 60, 1) * 0.12, t, 0.5);
-    wind.f.frequency.setTargetAtTime(250 + env.wind * 8, t, 0.5);
-    rain.g.gain.setTargetAtTime(Math.min(env.rain / 4, 1) * 0.15, t, 0.5);
+    const w = Math.min(env.wind / 60, 1);
+    want.wind = [w * 0.35, 0.8 + w * 0.4];
+    want.rain = [Math.min(env.rain / 4, 1) * 0.5, 1];
+    const day = env.hour > 5 && env.hour < 19.5 && env.rain < 0.5 && env.wind < 45;
+    const spring = env.month >= 3 && env.month <= 8;
+    const dawn = spring && env.hour > 4.5 && env.hour < 8.5;
+    want.birds = [day || dawn ? dawn ? 0.4 : spring ? 0.22 : 0.07 : 0, 1];
     const summerNight = env.month >= 6 && env.month <= 8 && (env.hour > 21 || env.hour < 4);
-    crickets.g.gain.setTargetAtTime(summerNight ? 0.015 : 0, t, 1);
-    const dawn = env.month >= 3 && env.month <= 7 && env.hour > 4.5 && env.hour < 8.5 && env.rain < 0.5;
-    if (dawn && Math.random() < 0.04) {
+    want.crickets = [summerNight ? 0.22 : 0, 1];
+    for (const n of LOOPS) {
+      const [g, r] = want[n] ?? [0, 1];
+      voice[n]?.g.gain.setTargetAtTime(g, t, g > 0 ? 0.08 : 0.2);
+      if (g > 0)
+        voice[n]?.s.playbackRate.setTargetAtTime(r, t, 0.15);
+    }
+    if (!has("wind"))
+      wind.g.gain.setTargetAtTime(w * 0.12, t, 0.5), wind.f.frequency.setTargetAtTime(250 + env.wind * 8, t, 0.5);
+    else
+      wind.g.gain.setTargetAtTime(0, t, 0.5);
+    rain.g.gain.setTargetAtTime(has("rain") ? 0 : Math.min(env.rain / 4, 1) * 0.15, t, 0.5);
+    crickets.g.gain.setTargetAtTime(summerNight && !has("crickets") ? 0.015 : 0, t, 1);
+    if (dawn && !has("birds") && env.rain < 0.5 && Math.random() < 0.04) {
       const f = 2500 + Math.random() * 2500;
       const tt = ac.currentTime;
       const o = ac.createOscillator();
@@ -1090,7 +1214,8 @@ function makeAudio(getVol, subtitle) {
       o.stop(tt + 0.2);
     }
   }
-  return { init, update, shot, radioOn, radioOff, speak, get ctx() {
+  const debug = () => ({ loaded: Object.keys(buf).length, playing: Object.entries(voice).filter(([, v]) => v.g.gain.value > 0.01).map(([n, v]) => `${n}:${v.g.gain.value.toFixed(2)}@${v.s.playbackRate.value.toFixed(2)}`) });
+  return { init, update, shot, radioOn, radioOff, speak, debug, get ctx() {
     return ac;
   } };
 }
@@ -1398,9 +1523,7 @@ function syncForm() {
   const set = form.elements.namedItem("mode").value === "1";
   $("realopts").hidden = set;
   $("setopts").hidden = !set;
-  const h = new Date().getHours();
-  $("arrive").hidden = set || h >= 7 && h < 18;
-  $("arrivenow").textContent = `It's ${new Date().toTimeString().slice(0, 5)} and dark out`;
+  $("arrive").hidden = set;
 }
 form.addEventListener("change", syncForm);
 syncForm();
@@ -1410,7 +1533,11 @@ $("geo").onclick = () => navigator.geolocation.getCurrentPosition((p) => {
   geo = { lat: p.coords.latitude, lon: p.coords.longitude };
   $("city").value = `${geo.lat.toFixed(2)}, ${geo.lon.toFixed(2)}`;
 }, () => $("ngerr").textContent = "Location permission denied; type a city instead.");
-var localMinutes = (ms) => (ms - new Date(ms).getTimezoneOffset() * 60000) / 60000;
+function zoneMinutes(ms, tz) {
+  const p = new Intl.DateTimeFormat("en-US", { timeZone: tz, hourCycle: "h23", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit" }).formatToParts(ms);
+  const g = (t) => +p.find((x) => x.type === t).value;
+  return Date.UTC(g("year"), g("month") - 1, g("day"), g("hour"), g("minute"), g("second")) / 60000;
+}
 form.onsubmit = async (e) => {
   e.preventDefault();
   $("ngerr").textContent = "";
@@ -1421,6 +1548,7 @@ form.onsubmit = async (e) => {
     const city = $("city").value.trim();
     let loc = geo;
     let name = city;
+    let tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
     if (!loc) {
       if (!city)
         return void ($("ngerr").textContent = "Type a city or use your location.");
@@ -1430,14 +1558,19 @@ form.onsubmit = async (e) => {
           return void ($("ngerr").textContent = "City not found.");
         loc = { lat: r.results[0].latitude, lon: r.results[0].longitude };
         name = r.results[0].name;
+        tz = r.results[0].timezone || tz;
       } catch {
         return void ($("ngerr").textContent = "Could not reach the weather service. Try Set mode offline.");
       }
     }
-    let start = localMinutes(Date.now());
-    if (!$("arrive").hidden && form.elements.namedItem("arrive").value === "1")
-      start = Math.floor(start / 1440) * 1440 + (start % 1440 >= 8 * 60 ? 1440 : 0) + 8 * 60;
-    opts = { seed, mode, preset: Math.abs(loc.lat) < 30 ? 4 : 0, lat: loc.lat, lon: loc.lon, city: name, start_min: start };
+    const morning = form.elements.namedItem("arrive").value === "1";
+    let start;
+    try {
+      start = zoneMinutes(Date.now(), tz);
+    } catch {
+      start = (Date.now() - new Date().getTimezoneOffset() * 60000) / 60000;
+    }
+    opts = { seed, mode, preset: Math.abs(loc.lat) < 30 ? 4 : 0, lat: loc.lat, lon: loc.lon, city: name, start_min: start, morning };
   } else {
     const d = $("date").valueAsDate || new Date;
     opts = { seed, mode, preset: +$("preset").value, lat: null, lon: null, city: "", start_min: d.getTime() / 60000 };
@@ -1480,6 +1613,7 @@ function enterGame() {
   $("hud").hidden = false;
   playing = true;
   lock();
+  setTimeout(() => (looked = true, updateLookHint()), 25000);
 }
 var TIPS = [
   "Click the game view to capture the mouse, then move the mouse to look around. Esc pauses.",
@@ -1517,7 +1651,7 @@ document.addEventListener("pointerlockchange", () => {
 document.addEventListener("pointerlockerror", () => (lockFailed = true, updateLookHint()));
 function updateLookHint() {
   const locked = document.pointerLockElement === canvas;
-  $("lookhint").hidden = !playing || paused || phoneOpen || revealOpen || locked || lockFailed && looked;
+  $("lookhint").hidden = !playing || paused || phoneOpen || revealOpen || locked || looked;
   $("lookhint").textContent = lockFailed ? "Drag with the mouse (or use the arrow keys) to look around · Esc pauses" : "Click to look around · then move the mouse to turn · Esc pauses";
 }
 canvas.addEventListener("click", () => lock());
@@ -2421,6 +2555,7 @@ async function purgeOldCheckpoints() {
     bus,
     keys,
     worker,
+    audio,
     get cpu() {
       return { cpuMs, frameMs };
     },

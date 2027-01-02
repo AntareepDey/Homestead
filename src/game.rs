@@ -78,6 +78,8 @@ pub struct Ext {
     pub sitting: bool,
     pub slipped: f32,
     pub last_tool: u8,
+    /// Snow on the shovel blade (m³); thrown where you look when you let go
+    pub shovel_load: f32,
     pub coach: crate::coach::Coach,
     /// The spade waits for the button to be let go after a hole is filled (holding on would start the next one).
     #[serde(skip)]
@@ -256,6 +258,13 @@ impl World {
             self.sound("clank");
             self.events.push("TOAST:Clank! The blade hit debris and threw it — that chipped the blade.".into());
         }
+        if self.env.snow_at(deck.x, deck.y) > 2.0 {
+            self.prompt = "Snow on the lawn: the deck just clogs and skids. Wait for the thaw".into();
+            self.last_mow = None;
+            return;
+        }
+        // frozen blades shatter under the deck and brown off in tracks; wait for the sun to thaw the frost
+        let frosty = self.env.frost > 0.3;
         let Some(prev) = self.last_mow else {
             self.last_mow = Some(deck);
             return;
@@ -309,11 +318,14 @@ impl World {
                     if wet {
                         self.turf.health[i] = (self.turf.health[i] - 0.02).max(0.0); // ragged wet cut
                     }
+                    if frosty {
+                        self.turf.health[i] = (self.turf.health[i] - 0.04).max(0.0);
+                    }
                     if blade < 0.4 {
-                        self.turf.kind[i] |= 128; // torn grey tips
+                        self.turf.torn[i] = true; // torn grey tips
                         self.turf.health[i] = (self.turf.health[i] - 0.004).max(0.0);
                     } else {
-                        self.turf.kind[i] &= !128;
+                        self.turf.torn[i] = false;
                     }
                     removed += h - nh.max(5.0);
                     self.turf.h[i] = nh.max(5.0);
@@ -359,7 +371,9 @@ impl World {
         } else if m.power == 1 {
             self.x.eco.power_kwh += hours * 0.6;
         }
-        if scalped > 20 {
+        if frosty && removed > 0.0 {
+            self.prompt = "Frosty grass: the frozen blades shatter and brown in your tracks. Wait until the sun has melted it".into();
+        } else if scalped > 20 {
             self.prompt = "Scalping! That takes more than a third off. Raise the deck (wheel up) and cut in stages.".into();
         } else if too_tall > 30 {
             self.prompt = format!("Grass too long for the {} — raise the deck, use the trimmer, or a petrol mower", m.name.to_lowercase());
@@ -395,6 +409,12 @@ impl World {
         if power_tool && self.game_min < self.x.life.drink_lock_until {
             self.prompt = "Not after a beer — power tools wait until morning".into();
             return;
+        }
+        // motors run the whole time the trigger's held, not just when the blade bites
+        if self.tool == T_SAW && self.x.eco.has("chainsaw") {
+            self.sound("chainsaw");
+        } else if self.tool == T_HEDGE && self.x.eco.has("hedge") {
+            self.sound("hedge_e");
         }
         match self.tool {
             T_HOSE => {
@@ -512,7 +532,7 @@ impl World {
             }
             T_SPADE if self.x.tool_cool <= 0.0 && !self.x.spade_lock => {
                 self.x.tool_cool = 0.55;
-                self.spade(aim);
+                self.spade(aim, fwd.xz());
             }
             T_AERATE => {
                 let p = ahead;
@@ -572,6 +592,59 @@ impl World {
         }
     }
 
+    /// Fresh powder is ~100 kg/m³; snow near thawing is wet and packs to ~350.
+    pub fn snow_density(&self) -> f32 {
+        (100.0 + (self.hour().t + 6.0) * 36.0).clamp(100.0, 350.0)
+    }
+    pub fn shovel_kg(&self) -> f32 {
+        self.x.shovel_load * self.snow_density()
+    }
+    /// Snow shovel. Held down and pushed forward, the blade lifts snow until it holds ~45 L, then ploughs and the
+    /// rest rolls off its ends. Pulling back scoops nothing. Let go and the load is thrown where you look (up to
+    /// ~3 m, less when it's heavy wet snow), so you can pitch it off the path onto the lawn.
+    pub fn shovel(&mut self, use_: bool, fwd: Vec3, eye: Vec3, look: Vec3) {
+        const ROOM: f32 = 0.045;
+        let blade = self.pos.xz() + fwd.xz() * 0.75;
+        if !use_ {
+            self.last_mow = None;
+            if self.x.shovel_load > 0.001 {
+                let kg = self.shovel_kg();
+                let reach = if kg > 14.0 { 1.8 } else { 3.0 };
+                // where you look if it's in reach; otherwise a toss off to the right, not onto the path ahead
+                let right = Vec2::new(-fwd.z, fwd.x);
+                let to = self.aim_ground(eye, look, reach).filter(|a| a.distance(self.pos.xz()) > 0.9).unwrap_or(self.pos.xz() + fwd.xz() * 0.6 + right * (reach - 0.4));
+                let vol = std::mem::take(&mut self.x.shovel_load);
+                self.env.dump(to, 0.35, vol);
+                self.sound("throw");
+            }
+            return;
+        }
+        if self.x.shovel_load >= ROOM - 1e-4 {
+            self.prompt = format!("Blade full ({:.0} kg): let go to throw it where you're looking, off the path", self.shovel_kg());
+        }
+        let Some(prev) = self.last_mow else {
+            self.last_mow = Some(blade);
+            return;
+        };
+        let step = blade - prev;
+        if step.length() < 0.05 {
+            return;
+        }
+        self.last_mow = Some(blade);
+        if step.dot(fwd.xz()) <= 0.0 {
+            return; // dragging it backwards lifts nothing
+        }
+        let room = (ROOM - self.x.shovel_load).max(0.0);
+        let got = self.env.scoop(prev, blade, 0.28, room);
+        self.x.shovel_load += got;
+        if got > 0.0 || room <= 0.0 {
+            self.sound("shovel");
+        }
+        if self.env.snow_at(blade.x, blade.y) < 0.6 && self.x.shovel_load < 0.002 {
+            self.prompt = "Nothing to shovel here".into();
+        }
+    }
+
     /// Where the view ray meets the ground, within `max` m.
     pub fn aim_ground(&self, eye: Vec3, look: Vec3, max: f32) -> Option<Vec2> {
         if look.y >= -0.02 {
@@ -584,7 +657,7 @@ impl World {
         story::SLOTS.iter().filter(|s| !self.x.story.has(story::Story::find_for_slot(s.0).unwrap_or(99))).map(|s| Vec2::new(s.1, s.2).distance(p)).fold(None, |a: Option<f32>, d| Some(a.map_or(d, |a| a.min(d))))
     }
 
-    fn spade(&mut self, aim: Vec2) {
+    fn spade(&mut self, aim: Vec2, facing: Vec2) {
         let Some(i) = soil::cell(aim.x, aim.y) else { return };
         let t = self.turf.cell(aim.x, aim.y).unwrap_or(0);
         if (self.turf.kind[t] & 15) > MEADOW && (self.turf.kind[t] & 15) != SOIL {
@@ -595,12 +668,15 @@ impl World {
             self.prompt = "Finish (backfill) the open hole first".into();
             return;
         }
+        // the frost crust is thinner under snow, which insulates the ground
+        let frozen = DigSite::frozen_depth(self.hour().soil_t) * if self.env.snow_at(aim.x, aim.y) > 5.0 { 0.3 } else { 1.0 };
         let soil_ref = &self.soil;
         let d = self.dig.get_or_insert_with(|| DigSite::new(aim));
-        let (msg, _) = d.stroke(aim, soil_ref);
+        let (msg, _) = d.stroke(aim, facing, soil_ref, frozen);
+        let back = d.backfill;
         let _ = i;
+        self.sound(if msg.contains("frozen") || msg.contains("scrapes stone") { "clink" } else if back { "backfill" } else { "spade" });
         self.prompt = msg;
-        self.sound("spade");
         // turf inside the hole goes; grass stops rendering there
         let d = self.dig.as_ref().unwrap();
         let (x0, z0) = ((d.x0 * 10.0) as usize, (d.z0 * 10.0) as usize);
@@ -630,9 +706,28 @@ impl World {
                     s.contam[i] = 0.0;
                 }
             });
+            // turf rolls in the shed go straight down on it (green at once); otherwise it wants seed
+            let turfed = self.x.eco.take("turf", 2.0);
+            if turfed {
+                let (x0, z0) = ((d.x0 * 10.0) as usize, (d.z0 * 10.0) as usize);
+                for z in z0..(z0 + 20).min(TH) {
+                    for x in x0..(x0 + 20).min(TW) {
+                        let k = z * TW + x;
+                        if soil::is_lawn(self.turf.kind[k]) && self.turf.h[k] < 10.0 {
+                            (self.turf.h[k], self.turf.health[k]) = (40.0, 0.8);
+                        }
+                    }
+                }
+                self.turf.dirty = Some([x0, z0, (x0 + 20).min(TW), (z0 + 20).min(TH)]);
+                self.mark_buried();
+                self.x.spade_lock = true;
+                self.events.push("TOAST:Hole filled and two rolls of turf laid over it. Keep it watered for a fortnight while it roots.".into());
+                return;
+            }
             self.x.coach.flag("filled");
             self.x.spade_lock = true; // let go of the button before the next hole
-            self.events.push("TOAST:Hole filled and firmed. Reseed it (spreader: grass seed) or lay turf — it takes 2–3 weeks to knit in.".into());
+            self.mark_buried(); // no frost mark over it any more
+            self.events.push("TOAST:Hole filled and firmed. Reseed it (spreader: grass seed): it takes 2–3 weeks to knit in. Turf rolls in the shed go down by themselves next time.".into());
         }
     }
 
@@ -812,15 +907,21 @@ impl World {
             self.events.push(format!("TOAST:Unpacked: {}", names.join(", ")));
             return true;
         }
-        if near(BENCH, 2.5) {
-            self.events.push("UI:bench".into());
+        if self.env.tap_frozen && near(TAP3.xz(), 2.5) {
+            self.env.tap_frozen = false;
+            self.env.frozen_hours = 0.0;
+            self.events.push("TOAST:A kettle of warm water over the tap and it coughs back to life. In a hard frost it'll freeze again in a few hours.".into());
             return true;
         }
-        if near(PANEL, 2.0) {
+        if near(PANEL, 2.0) && p.distance(PANEL) < p.distance(BENCH) {
             self.x.breaker_off = !self.x.breaker_off;
             self.x.life.breaker_tripped = false;
             self.events.push(format!("TOAST:Outdoor circuit {}", if self.x.breaker_off { "switched OFF — safe to work on the lights" } else { "back ON" }));
             self.sound("click");
+            return true;
+        }
+        if near(BENCH, 2.5) {
+            self.events.push("UI:bench".into());
             return true;
         }
         if near(FRIDGE, 2.2) {
@@ -985,6 +1086,26 @@ impl World {
             self.x.garden.produce.push((name.clone(), kg, 0.8 - t.rot * 0.5));
             self.events.push(format!("TOAST:Picked {kg:.1} kg of {name}"));
             return true;
+        }
+        // hand-weeding the lawn: a dandelion comes out with its tap root, crabgrass before it seeds; moss won't pull
+        if self.tool == 0 && !near(PORCH, 2.0) && self.env.held.is_none() && self.env.debris_near(ahead, 1.6).is_none() {
+            if let Some(i) = soil::cell(ahead.x, ahead.y).filter(|&i| self.soil.weed[i] != 0 && self.soil.weed_d[i] > 0.05) {
+                let kind = self.soil.weed[i];
+                if kind == 4 {
+                    self.events.push("TOAST:Moss doesn't pull out: scarify it (aerator, wheel → Scarify) and sort out the shade and damp that let it in.".into());
+                    return true;
+                }
+                self.soil.each(ahead, 0.35, |s, j, f| {
+                    if s.weed[j] == kind {
+                        s.weed_d[j] = (s.weed_d[j] - 0.6 * f).max(0.0);
+                        if s.weed_d[j] < 0.02 {
+                            (s.weed[j], s.weed_d[j]) = (0, 0.0);
+                        }
+                    }
+                });
+                self.events.push(format!("TOAST:{}", ["", "Dandelions out, tap root and all: a fork under the root stops them coming back.", "Clover pulled: it spreads by runners, so a fed lawn is the real cure.", "Crabgrass pulled before it seeds: it's an annual, so every plant out now is hundreds fewer next year."][kind as usize]));
+                return true;
+            }
         }
         // sit on the porch with a drink: time passes faster
         if near(PORCH, 2.0) {
@@ -1260,8 +1381,12 @@ impl World {
             seed = hash(seed);
             (seed >> 40) as f32 / 16_777_216.0
         };
+        // a butterfly on fair days: warm (13 °C, or 10 in sunshine), dry, calm and light
+        let fair = sun.y > 0.1 && w.rain < 0.05 && w.wind < 25.0 && (w.t >= 13.0 || w.t >= 10.0 && w.cloud < 0.4);
+        let dog_at = self.x.life.dog.as_ref().map(|d| Vec2::new(d.x, d.z));
+        let fly = self.x.life.fly.tick(dt, fair, dog_at, &mut rng).then(|| self.x.life.fly.p.xz());
         if let Some(d) = self.x.life.dog.as_mut() {
-            let fx = d.tick(dt, player, w.t > 27.0, storm, sun.y < -0.05, story_spot, &mut rng);
+            let fx = d.tick(dt, player, w.t > 27.0, storm, sun.y < -0.05, story_spot, fly, &mut rng);
             if let Some(p) = fx.urine {
                 if let Some(i) = soil::cell(p.x, p.y) {
                     if !self.x.garden.placed.iter().any(|it| it.id == "potty" && Vec2::new(it.x, it.z).distance(p) < 12.0) {
@@ -1272,15 +1397,25 @@ impl World {
                 }
             }
             if let Some(p) = fx.dig {
-                if let Some(b) = self.x.garden.bed_at(p) {
-                    self.x.garden.beds[b].weeds = (self.x.garden.beds[b].weeds + 0.05).min(1.0);
-                    if let Some(pl) = self.x.garden.plant_near(p, 0.5) {
-                        self.x.garden.plants[pl].health -= 0.2;
+                // he digs on the lawn now (he keeps off the beds): a scuffed, torn-up spot that browns for a while
+                let (cx, cz) = ((p.x * 10.0) as i32, (p.y * 10.0) as i32);
+                for dz in -2..=2i32 {
+                    for dx in -2..=2i32 {
+                        if dx * dx + dz * dz > 5 || cx + dx < 0 || cz + dz < 0 || (cx + dx) as usize >= TW || (cz + dz) as usize >= TH {
+                            continue;
+                        }
+                        let k = (cz + dz) as usize * TW + (cx + dx) as usize;
+                        if soil::is_lawn(self.turf.kind[k]) {
+                            self.turf.health[k] *= 0.6;
+                            self.turf.h[k] = self.turf.h[k].min(20.0);
+                        }
                     }
                 }
+                let r = [(cx - 3).max(0) as usize, (cz - 3).max(0) as usize, ((cx + 4).max(0) as usize).min(TW), ((cz + 4).max(0) as usize).min(TH)];
+                self.turf.dirty = Some(match self.turf.dirty { Some(d) => [d[0].min(r[0]), d[1].min(r[1]), d[2].max(r[2]), d[3].max(r[3])], None => r });
                 d.dirt = (d.dirt + 0.3).min(1.0);
             }
-            if fx.bark && (self.rt * 2.0) as u32 % 7 == 0 {
+            if fx.bark {
                 self.x.sounds.push("bark".into());
             }
         }
@@ -1324,6 +1459,33 @@ impl World {
                     if sur.g[k][1] > 0.6 && rng() < dt * 0.15 {
                         self.x.slipped = 20.0;
                         self.events.push("TOAST:Whoa — your feet go from under you on the slimy algae. Treat it with biocide and wash it.".into());
+                        self.events.push("JOLT".into());
+                    }
+                }
+            }
+        }
+        // the spoil tarp beside an open hole lies on the grass and keeps it pressed flat
+        if let Some(d) = &self.dig {
+            if (self.rt * 2.0).fract() < dt * 2.0 {
+                let c = Vec2::new(d.x0 + 2.6, d.z0 + 1.0);
+                for dz in [-0.45f32, 0.0, 0.45] {
+                    self.flatten(c + Vec2::new(0.0, dz), 0.6, 0.0);
+                }
+            }
+        }
+        // rinse water left on the driveway or patio freezes below 0 °C: black ice until it's gritted or thaws
+        if w.t < 0.0 && self.x.slipped <= 0.0 {
+            let salted = self.turf.cell(player.x, player.y).is_some_and(|c| self.env.salt[c] > 0.05);
+            for si in [0usize, 1] {
+                let (d, sur) = (&SURFS[si], &self.surfaces[si]);
+                let (u, v) = (player.x - d.o.x, player.y - d.o.z);
+                if u > 0.0 && v > 0.0 && u < d.w && v < d.h && !salted {
+                    let (iu, iv) = (((u * sur.density) as usize).min(sur.nu - 1), ((v * sur.density) as usize).min(sur.nv - 1));
+                    let wi = (iv / crate::wash::WCELL) * sur.water.w + iu / crate::wash::WCELL;
+                    if sur.water.depth.get(wi).is_some_and(|&h| h > 0.05) && rng() < dt * 0.4 {
+                        self.x.slipped = 20.0;
+                        self.x.coach.flag("black_ice");
+                        self.events.push("TOAST:Your feet shoot from under you: the rinse water has frozen into black ice. Grit it (spreader [5] › Grit), or wash when it's above freezing.".into());
                         self.events.push("JOLT".into());
                     }
                 }
@@ -1648,11 +1810,14 @@ impl World {
         if near(DROP, 3.0) && !self.x.boxes.is_empty() {
             return Some(format!("E: unpack {} delivery box(es)", self.x.boxes.len()));
         }
+        if self.env.tap_frozen && near(TAP3.xz(), 2.5) {
+            return Some("The tap's frozen. E: pour a kettle of warm water over it".into());
+        }
+        if near(PANEL, 2.0) && p.distance(PANEL) < p.distance(BENCH) {
+            return Some(format!("E: breaker panel — outdoor circuit is {}", if self.x.breaker_off { "OFF" } else { "ON" }));
+        }
         if near(BENCH, 2.5) {
             return Some("E: workbench (repairs and maintenance)".into());
-        }
-        if near(PANEL, 2.0) {
-            return Some(format!("E: breaker panel — outdoor circuit is {}", if self.x.breaker_off { "OFF" } else { "ON" }));
         }
         if near(FRIDGE, 2.2) {
             return Some("E: fridge".into());
@@ -1678,6 +1843,10 @@ impl World {
         if near(WOODPILE, 3.0) && self.x.life.woodpile.rounds > 0 {
             return Some("E: split and stack the rounds".into());
         }
+        if near(COMPOST, 3.0) && self.env.held.is_none() {
+            let c = &self.x.garden.compost;
+            return Some(if self.x.bag_fill > 0.0 || self.env.leaf_bag > 0.0 { "E: empty the bag onto the heap".into() } else { format!("E: turn the compost ({:.0} kg greens, {:.0} kg browns, {:.0} kg ready)", c.greens, c.browns, c.done) });
+        }
         if near(PORCH, 2.0) {
             return Some(if self.x.sitting { "E: get up".into() } else { "E: sit on the porch".into() });
         }
@@ -1689,6 +1858,11 @@ impl World {
         if self.x.build.is_some() {
             return Some("Build mode: use (LMB) to place, wheel to rotate, Esc to cancel".into());
         }
+        if self.tool == 0 {
+            if let Some(i) = soil::cell(ahead.x, ahead.y).filter(|&i| self.soil.weed[i] != 0 && self.soil.weed_d[i] > 0.15) {
+                return Some(format!("{} in the lawn · E: pull it out by hand", soil::WEEDS[self.soil.weed[i] as usize]));
+            }
+        }
         None
     }
 
@@ -1699,7 +1873,7 @@ impl World {
                 let m = self.mower_def();
                 format!("{} · deck {:.0} mm (notch {}/{}) · {}{}", m.name, self.deck_h(), self.x.deck_i + 1, DECK.len(), if m.power == 1 { format!("battery {:.0}%", self.battery * 100.0) } else if m.power == 2 { format!("fuel {:.0}%", self.fuel * 100.0) } else { "no engine".into() }, if self.x.bag { format!(" · bag {:.0}%", self.x.bag_fill * 100.0) } else { " · mulching".into() })
             }
-            T_SALT => format!("Spreader · {} ({} left)", soil::SPREAD[self.x.spread_mode as usize], self.x.eco.count(["grit", "fert", "grass_seed", "lime", "sulfur", "nematodes"][self.x.spread_mode as usize])),
+            T_SALT => format!("Spreader · {} ({} left)", soil::SPREAD[self.x.spread_mode as usize], self.x.eco.count(soil::SPREAD_IDS[self.x.spread_mode as usize % soil::SPREAD_IDS.len()])),
             T_KIT => format!("Soil kit · {}", soil::KIT[self.x.kit_mode as usize]),
             T_AERATE => format!("Lawn care · {}", soil::AERATE[self.x.aerate_mode as usize]),
             T_HOSE => format!("Hose · {}", ["jet", "shower", "mist"][self.x.hose_mode as usize % 3]),
@@ -1709,6 +1883,8 @@ impl World {
             T_SAW => format!("{} · {} cut", if self.x.eco.has("chainsaw") { "Chainsaw" } else { "Pruning saw" }, ["flush", "collar", "long-stub"][self.x.saw_mode as usize % 3]),
             T_SPADE => format!("Spade{}", self.dig.as_ref().map_or(String::new(), |d| format!(" · {} · {:.0} L on the tarp", if d.backfill { "backfilling (wheel: dig)" } else { "digging (wheel: backfill)" }, d.spoil * 1000.0))),
             T_BLOW => "Leaf blower".into(),
+            T_RAKE => format!("Rake · leaf bag {:.0}%{}", self.env.leaf_bag * 100.0, if self.env.leaf_bag >= 1.0 { " (full: E at the compost bays)" } else { "" }),
+            T_SHOVEL => if self.x.shovel_load > 0.001 { format!("Snow shovel · {:.0} kg on the blade{} · let go to throw it where you look", self.shovel_kg(), if self.x.shovel_load >= 0.044 { " (full)" } else { "" }) } else { format!("Snow shovel · push forward to scoop{}", if self.snow_density() > 250.0 { " · wet, heavy snow" } else { "" }) },
             _ => String::new(),
         }
     }
@@ -1719,7 +1895,7 @@ impl World {
         if mode == 0 {
             return false; // grit handled by the original code
         }
-        let id = ["grit", "fert", "grass_seed", "lime", "sulfur", "nematodes"][mode as usize];
+        let id = soil::SPREAD_IDS[mode as usize % soil::SPREAD_IDS.len()];
         if !self.x.eco.take(id, 0.02 * dt) {
             self.prompt = format!("Spreader empty — buy {}", item(id).map_or(id, |i| i.1));
             return true;
@@ -1734,6 +1910,16 @@ impl World {
             }
             3 => s.ph_due[i] = (s.ph_due[i] + 0.6 * f * dt).min(1.5),
             4 => s.ph_due[i] = (s.ph_due[i] - 0.6 * f * dt).max(-1.5),
+            6 => s.fungus[i] = (s.fungus[i] - 0.8 * f * dt).max(0.0),
+            7 => {
+                // selective: kills broadleaf weeds (dandelion, clover) in the lawn, not the grass; moss needs scarifying
+                if matches!(s.weed[i], 1 | 2) {
+                    s.weed_d[i] = (s.weed_d[i] - 0.8 * f * dt).max(0.0);
+                    if s.weed_d[i] < 0.05 {
+                        s.weed[i] = 0;
+                    }
+                }
+            }
             _ => s.grubs[i] = (s.grubs[i] - 0.8 * f * dt).max(0.0),
         });
         self.sound("spreader");

@@ -427,12 +427,26 @@ pub fn world_props(w: &World, out: &mut Vec<V>) -> usize {
             if !sod { m([0.18, 0.3, 0.1], M_HEDGE) } else if depth < 0.05 { m([0.26, 0.2, 0.12], M_RENDER) } else if depth < 0.3 { m([0.3, 0.2, 0.12], M_RENDER) } else { m([0.55, 0.38, 0.24], M_RENDER) }
         };
         let dep = |ix: usize, iz: usize| d.depth[(iz * step).min(DN - 1) * DN + (ix * step).min(DN - 1)];
+        // only the opened part is a mesh; the ground (and its snow) is drawn round it
+        let r = d.open_rect();
+        let snowy = w.env.snow_at(d.x0 + 1.0, d.z0 + 1.0) > 1.0;
         for iz in 0..n {
             for ix in 0..n {
+                let inr = |ix: usize, iz: usize| {
+                    let (cx, cz) = (d.x0 + (ix as f32 + 0.5) * cs, d.z0 + (iz as f32 + 0.5) * cs);
+                    cx > r[0] && cx < r[2] && cz > r[1] && cz < r[3]
+                };
+                let inside = inr(ix, iz);
+                if !inside && !inr(ix + 1, iz) && !inr(ix, iz + 1) {
+                    continue; // a cell just outside still owns the wall down to its deeper neighbour
+                }
                 let y = -dep(ix, iz);
                 let sod = d.sod[(iz * step) * DN + ix * step];
+                let col_at = |depth: f32, sod: bool| if !sod && snowy { m([0.9, 0.92, 0.95], M_RENDER) } else if !sod { m([0.2, 0.3, 0.12], M_RENDER) } else { col_at(depth, sod) };
                 let p0 = Vec3::new(d.x0 + ix as f32 * cs, y + 0.003, d.z0 + iz as f32 * cs);
-                push_aabb(out, p0, p0 + Vec3::new(cs, 0.0005, cs), col_at(-y, sod));
+                if inside {
+                    push_aabb(out, p0, p0 + Vec3::new(cs, 0.0005, cs), col_at(-y, sod));
+                }
                 // walls toward deeper neighbours
                 for (dx, dz) in [(1i32, 0i32), (0, 1)] {
                     let (jx, jz) = (ix as i32 + dx, iz as i32 + dz);
@@ -451,11 +465,11 @@ pub fn world_props(w: &World, out: &mut Vec<V>) -> usize {
         }
         // tarp and spoil heap, the cut sod stacked
         let t = Vec3::new(d.x0 + 2.6, 0.0, d.z0 + 1.0);
-        push_aabb(out, t - Vec3::new(0.6, 0.0, 0.8), t + Vec3::new(0.6, 0.01, 0.8), m([0.1, 0.25, 0.6], M_PAINT));
+        push_aabb(out, t - Vec3::new(0.6, 0.0, 0.8), t + Vec3::new(0.6, 0.025, 0.8), m([0.1, 0.25, 0.6], M_PAINT));
         let vol = d.spoil.max(0.0);
         if vol > 0.001 {
             let r = (vol * 3.0 / std::f32::consts::PI).powf(1.0 / 3.0).clamp(0.08, 0.6);
-            push_cyl(out, t + Vec3::Y * 0.01, t + Vec3::Y * (r * 0.9), r * 1.3, 0.02, 12, m([0.3, 0.21, 0.12], M_RENDER));
+            push_cyl(out, t + Vec3::Y * 0.025, t + Vec3::Y * (r * 0.9), r * 1.3, 0.02, 12, m([0.3, 0.21, 0.12], M_RENDER));
         }
         for (cause, _, fx, fz) in &d.found {
             let p = Vec3::new(*fx, -d.at(*fx, *fz) + 0.06, *fz);

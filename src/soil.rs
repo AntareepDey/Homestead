@@ -557,52 +557,75 @@ impl DigSite {
     pub fn layer(d: f32) -> &'static str {
         if d < 0.05 { "turf and root mat" } else if d < 0.3 { "topsoil" } else { "clay subsoil" }
     }
-    /// One spade stroke at `p`. Returns a message for the prompt, and whether a buried cause was reached.
-    pub fn stroke(&mut self, p: Vec2, soil: &Soil) -> (String, Option<(u8, u8)>) {
-        let r = 0.16;
+    /// One spade stroke at `p`, the blade square to `facing`: a 20 cm wide blade levers out a ~14 cm thick slice.
+    /// The first stroke on fresh ground cuts and lifts the turf; after that each stroke lifts a spit, deeper in
+    /// loose topsoil than in clay. Compaction, sticky wet clay, sun-baked clay and a frozen crust (`frozen` m deep)
+    /// all make it harder. Returns a message for the prompt, and the buried cause if the blade struck one.
+    pub fn stroke(&mut self, p: Vec2, facing: Vec2, soil: &Soil, frozen: f32) -> (String, Option<(u8, u8)>) {
+        let f = facing.try_normalize().unwrap_or(Vec2::X);
+        let side = Vec2::new(-f.y, f.x);
         let msg;
         let mut hit = None;
         let i0 = cell(p.x, p.y);
         let (cause, cdepth, slot, contam) = i0.map_or((0, 0.0, 0, 0.0), |i| (soil.cause[i], soil.depth[i] as f32 / 100.0, soil.slot[i], soil.contam[i]));
+        let moist = i0.map_or(0.5, |i| soil.moist[i]);
         let blocked = |d: f32| matches!(cause, C_RUBBLE | C_SLAB | C_OBJECT | C_PIPE) && d >= cdepth - 0.005 && !self.removed.contains(&cause);
+        let blade: Vec<usize> = (0..DN * DN)
+            .filter(|&k| {
+                let c = Vec2::new(self.x0 + ((k % DN) as f32 + 0.5) * DCELL, self.z0 + ((k / DN) as f32 + 0.5) * DCELL) - p;
+                c.dot(side).abs() <= 0.10 && c.dot(f).abs() <= 0.07
+            })
+            .collect();
         let mut moved = 0.0;
-        for iz in 0..DN {
-            for ix in 0..DN {
-                let c = Vec2::new(self.x0 + (ix as f32 + 0.5) * DCELL, self.z0 + (iz as f32 + 0.5) * DCELL);
-                let dd = c.distance(p);
-                if dd > r {
-                    continue;
-                }
-                let k = iz * DN + ix;
-                if self.backfill {
-                    let want = (0.05 * (1.0 - dd / r)).min(self.depth[k]);
-                    let take = want.min((self.spoil - self.bad_spoil).max(0.0) / (DCELL * DCELL));
-                    self.depth[k] -= take;
-                    self.spoil -= take * DCELL * DCELL;
-                    moved += take;
-                    continue;
-                }
-                if !self.sod[k] {
-                    self.sod[k] = true; // the first cut lifts the sod (set aside, goes back on top)
-                    moved += 0.001;
-                    continue;
-                }
+        let mut note = "";
+        if self.backfill {
+            for &k in &blade {
+                let take = 0.12f32.min(self.depth[k]).min((self.spoil - self.bad_spoil).max(0.0) / (DCELL * DCELL));
+                self.depth[k] -= take;
+                self.spoil -= take * DCELL * DCELL;
+                moved += take;
+            }
+        } else if blade.iter().any(|&k| !self.sod[k]) {
+            // cut round the blade and lift the turf off in one slab (it goes back on top later)
+            for &k in &blade {
+                self.sod[k] = true;
+            }
+            moved = 0.001;
+            note = "turf cut and lifted off";
+        } else {
+            let deepest = blade.iter().map(|&k| self.depth[k]).fold(0.0f32, f32::max);
+            for &k in &blade {
                 let d = self.depth[k];
                 if blocked(d) {
                     hit = Some((cause, slot));
                     continue;
                 }
-                let rate = if d > 0.3 { 0.03 } else { 0.05 } * (1.0 - soil_comp(soil, i0) * 0.5);
-                let nd = (d + rate * (1.0 - dd / r)).min(if blocked(d + rate) { cdepth } else { 0.9 });
+                let clay = d > 0.3;
+                let mut bite = if clay { 0.08 } else { 0.15 } * (1.0 - soil_comp(soil, i0) * 0.5);
+                if clay && moist > 0.9 {
+                    bite *= 0.6;
+                    note = "wet clay, sticking to the blade";
+                } else if clay && moist < 0.2 {
+                    bite *= 0.5;
+                    note = "clay baked hard";
+                }
+                if d < frozen {
+                    bite = 0.015;
+                    note = "frozen solid: the blade rings off it";
+                }
+                let nd = (d + bite).min(if blocked(d + bite) { cdepth } else { 0.9 });
                 moved += nd - d;
                 self.depth[k] = nd;
+            }
+            if deepest >= 0.9 {
+                note = "as deep as you can dig from up here";
             }
         }
         let v = moved * DCELL * DCELL;
         if !self.backfill {
-            self.spoil += v * 1.2; // dug soil bulks up
+            self.spoil += v * 1.25; // dug soil bulks up
             if contam > 0.2 && self.depth.iter().any(|&d| d < 0.25 && d > 0.0) {
-                self.bad_spoil += v * 1.2;
+                self.bad_spoil += v * 1.25;
             }
         }
         self.version += 1;
@@ -618,12 +641,32 @@ impl DigSite {
                 _ => String::new(),
             };
         } else if self.backfill {
-            msg = format!("Backfilling — {:.0} L of good spoil left{}", (self.spoil - self.bad_spoil).max(0.0) * 1000.0, if self.bad_spoil > 0.001 { " (the contaminated soil can't go back: buy topsoil)" } else { "" });
+            msg = format!("Backfilling and firming — {:.0} L of good spoil left{}", (self.spoil - self.bad_spoil).max(0.0) * 1000.0, if self.bad_spoil > 0.001 { " (the contaminated soil can't go back: buy topsoil)" } else { "" });
         } else {
             let deepest = self.depth.iter().fold(0.0f32, |a, &b| a.max(b));
-            msg = format!("Digging: {:.0} cm, {} · {:.0} L on the tarp", deepest * 100.0, Self::layer(deepest), self.spoil * 1000.0);
+            msg = format!("Digging: {:.0} cm, {}{}{} · {:.0} L on the tarp", deepest * 100.0, Self::layer(deepest), if note.is_empty() { "" } else { " · " }, note, self.spoil * 1000.0);
         }
         (msg, hit)
+    }
+    /// Frost in the top of the soil (m) for a surface soil temperature: a crust a few cm deep after a cold night.
+    pub fn frozen_depth(soil_t: f32) -> f32 {
+        (-soil_t * 0.035).clamp(0.0, 0.2)
+    }
+    /// The part of the site actually cut open (turf lifted), in world x0, z0, x1, z1; the ground is drawn
+    /// everywhere else. Snapped to the 8 cm cells the pit mesh is built from.
+    pub fn open_rect(&self) -> [f32; 4] {
+        let (mut a, mut b) = ((DN, DN), (0, 0));
+        for k in 0..DN * DN {
+            if self.sod[k] {
+                let (x, z) = (k % DN / 2 * 2, k / DN / 2 * 2);
+                a = (a.0.min(x), a.1.min(z));
+                b = (b.0.max(x + 2), b.1.max(z + 2));
+            }
+        }
+        if b.0 == 0 {
+            return [1.0, 1.0, 0.0, 0.0];
+        }
+        [self.x0 + a.0 as f32 * DCELL, self.z0 + a.1 as f32 * DCELL, self.x0 + b.0.min(DN) as f32 * DCELL, self.z0 + b.1.min(DN) as f32 * DCELL]
     }
     /// Remaining hole volume (m³). Zero means backfilled level.
     pub fn open_volume(&self) -> f32 {
@@ -655,7 +698,9 @@ pub const MOWERS: [MowerDef; 5] = [
 ];
 /// Deck height positions (mm), like the lever notches on a real mower.
 pub const DECK: [f32; 12] = [25.0, 32.0, 38.0, 45.0, 51.0, 57.0, 64.0, 70.0, 76.0, 83.0, 89.0, 95.0];
-pub const SPREAD: [&str; 6] = ["Grit", "Lawn fertiliser", "Grass seed", "Garden lime", "Sulfur", "Nematodes"];
+pub const SPREAD: [&str; 8] = ["Grit", "Lawn fertiliser", "Grass seed", "Garden lime", "Sulfur", "Nematodes", "Lawn fungicide", "Lawn weedkiller"];
+/// What each spreader mode takes from the shed (shop ids).
+pub const SPREAD_IDS: [&str; 8] = ["grit", "fert", "grass_seed", "lime", "sulfur", "nematodes", "fungicide", "herbicide"];
 pub const AERATE: [&str; 3] = ["Aerate", "Scarify", "Top-dress"];
 
 #[cfg(test)]
@@ -680,11 +725,24 @@ mod tests {
         let c = centre(slab);
         let mut d = DigSite::new(c);
         let mut hit = None;
-        for _ in 0..60 {
-            let (_, h) = d.stroke(c, &s);
+        for _ in 0..12 {
+            let (_, h) = d.stroke(c, Vec2::X, &s, 0.0);
             hit = hit.or(h);
         }
-        assert_eq!(hit.map(|h| h.0), Some(C_SLAB));
+        assert_eq!(hit.map(|h| h.0), Some(C_SLAB), "a dozen spits reach the old path");
         assert!(d.spoil > 0.001);
+        // a spit is 20 × 14 cm: the first stroke lifts the turf, the next goes ~15 cm into the topsoil
+        let mut d = DigSite::new(Vec2::new(30.0, 40.0));
+        let open = cell(30.0, 40.0).unwrap();
+        d.stroke(Vec2::new(30.0, 40.0), Vec2::X, &s, 0.0);
+        assert!(d.volume() < 1e-3 && d.sod.iter().filter(|&&b| b).count() > 15, "turf first");
+        d.stroke(Vec2::new(30.0, 40.0), Vec2::X, &s, 0.0);
+        let litres = d.volume() * 1000.0;
+        assert!(litres > 2.0 && litres < 6.0, "one spit is a few litres ({litres:.1} L, comp {})", s.comp[open]);
+        // frozen ground: the same stroke barely marks it
+        let mut fz = DigSite::new(Vec2::new(30.0, 40.0));
+        fz.stroke(Vec2::new(30.0, 40.0), Vec2::X, &s, 0.0);
+        let (m, _) = fz.stroke(Vec2::new(30.0, 40.0), Vec2::X, &s, DigSite::frozen_depth(-3.0));
+        assert!(fz.volume() < d.volume() * 0.2 && m.contains("frozen"), "{m}");
     }
 }

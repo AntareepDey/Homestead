@@ -296,10 +296,8 @@ function syncForm() {
   const set = (form.elements.namedItem("mode") as RadioNodeList).value === "1";
   $("realopts").hidden = set;
   $("setopts").hidden = !set;
-  // Realistic mode starts at the real time of day: offer the morning when it's dark now
-  const h = new Date().getHours();
-  $("arrive").hidden = set || (h >= 7 && h < 18);
-  $("arrivenow").textContent = `It's ${new Date().toTimeString().slice(0, 5)} and dark out`;
+  // Realistic mode starts at the real time of day *there*: the question covers arriving while it's dark in that city
+  $("arrive").hidden = set;
 }
 form.addEventListener("change", syncForm);
 syncForm();
@@ -313,7 +311,12 @@ $("geo").onclick = () =>
     },
     () => ($("ngerr").textContent = "Location permission denied; type a city instead."),
   );
-const localMinutes = (ms: number) => (ms - new Date(ms).getTimezoneOffset() * 60000) / 60000;
+/// Wall-clock minutes (as if UTC) in a time zone: the game's clock runs on the chosen city's local time, not this device's.
+function zoneMinutes(ms: number, tz: string) {
+  const p = new Intl.DateTimeFormat("en-US", { timeZone: tz, hourCycle: "h23", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit" }).formatToParts(ms);
+  const g = (t: string) => +p.find((x) => x.type === t)!.value;
+  return Date.UTC(g("year"), g("month") - 1, g("day"), g("hour"), g("minute"), g("second")) / 60000;
+}
 form.onsubmit = async (e) => {
   e.preventDefault();
   $("ngerr").textContent = "";
@@ -324,6 +327,7 @@ form.onsubmit = async (e) => {
     const city = $<HTMLInputElement>("city").value.trim();
     let loc = geo;
     let name = city;
+    let tz = Intl.DateTimeFormat().resolvedOptions().timeZone; // your own location: this device's zone
     if (!loc) {
       if (!city) return void ($("ngerr").textContent = "Type a city or use your location.");
       try {
@@ -331,14 +335,20 @@ form.onsubmit = async (e) => {
         if (!r.results?.length) return void ($("ngerr").textContent = "City not found.");
         loc = { lat: r.results[0].latitude, lon: r.results[0].longitude };
         name = r.results[0].name;
+        tz = r.results[0].timezone || tz;
       } catch {
         return void ($("ngerr").textContent = "Could not reach the weather service. Try Set mode offline.");
       }
     }
-    // arriving in the dark is the player's call: now, or the next morning at 08:00
-    let start = localMinutes(Date.now());
-    if (!$("arrive").hidden && (form.elements.namedItem("arrive") as RadioNodeList).value === "1") start = Math.floor(start / 1440) * 1440 + (start % 1440 >= 8 * 60 ? 1440 : 0) + 8 * 60;
-    opts = { seed, mode, preset: Math.abs(loc.lat) < 30 ? 4 : 0, lat: loc.lat, lon: loc.lon, city: name, start_min: start };
+    // arriving in the dark is the player's call: now, or an hour after the next sunrise there (the sim works it out)
+    const morning = (form.elements.namedItem("arrive") as RadioNodeList).value === "1";
+    let start: number;
+    try {
+      start = zoneMinutes(Date.now(), tz);
+    } catch {
+      start = (Date.now() - new Date().getTimezoneOffset() * 60000) / 60000;
+    }
+    opts = { seed, mode, preset: Math.abs(loc.lat) < 30 ? 4 : 0, lat: loc.lat, lon: loc.lon, city: name, start_min: start, morning };
   } else {
     const d = $<HTMLInputElement>("date").valueAsDate || new Date();
     opts = { seed, mode, preset: +$<HTMLSelectElement>("preset").value, lat: null, lon: null, city: "", start_min: d.getTime() / 60000 };
@@ -382,6 +392,7 @@ function enterGame() {
   $("hud").hidden = false;
   playing = true;
   lock();
+  setTimeout(() => ((looked = true), updateLookHint()), 25000); // it has done its job by now; don't let it sit over the game
 }
 const TIPS = [
   "Click the game view to capture the mouse, then move the mouse to look around. Esc pauses.",
@@ -416,7 +427,7 @@ document.addEventListener("pointerlockchange", () => {
 document.addEventListener("pointerlockerror", () => ((lockFailed = true), updateLookHint()));
 function updateLookHint() {
   const locked = document.pointerLockElement === canvas;
-  $("lookhint").hidden = !playing || paused || phoneOpen || revealOpen || locked || (lockFailed && looked);
+  $("lookhint").hidden = !playing || paused || phoneOpen || revealOpen || locked || looked;
   $("lookhint").textContent = lockFailed ? "Drag with the mouse (or use the arrow keys) to look around · Esc pauses" : "Click to look around · then move the mouse to turn · Esc pauses";
 }
 canvas.addEventListener("click", () => lock());
@@ -1240,7 +1251,7 @@ async function purgeOldCheckpoints() {
   worker.postMessage({ t: "boot", canvas: off, bus: shared ? bus.buffer : null, mt: shared, size: [w, h] }, [off]);
   // dev/test handle (console + automated checks)
   (window as any).__hs = {
-    call, bus, keys, worker,
+    call, bus, keys, worker, audio,
     get cpu() { return { cpuMs, frameMs }; },
     get hud() { return hud; },
     get dts() { return dtLog; },

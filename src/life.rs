@@ -9,7 +9,7 @@ pub const BREED: &str = "Golden Retriever";
 const ENERGY_TRAIT: f32 = 0.65;
 const DIG_TRAIT: f32 = 0.35;
 const ROAM: f32 = 0.45;
-pub const DOG_STATES: [&str; 9] = ["following you", "exploring", "sniffing", "napping in the shade", "bringing the ball", "barking", "digging", "drinking", "pawing at the lawn"];
+pub const DOG_STATES: [&str; 10] = ["following you", "exploring", "sniffing", "napping in the shade", "bringing the ball", "barking", "digging", "drinking", "pawing at the lawn", "chasing a butterfly"];
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
 pub struct Dog {
@@ -34,6 +34,21 @@ pub struct Dog {
     pub anim_t: f32, // animation clock: tail, breathing, digging
     #[serde(skip)]
     pub anim: DogAnim,
+    /// Which way round obstacles he prefers (±1), kept until he's clear, so he doesn't dither at a bed's end.
+    #[serde(skip)]
+    side: f32,
+    /// The last few behaviours: a dog that has just come to you is less likely to come straight back.
+    #[serde(skip)]
+    recent: [u8; 4],
+    /// Legs left on a wander: each arrival picks the next nearby spot (or a sniff) instead of a new decision.
+    #[serde(skip)]
+    legs: u8,
+    /// Where near the player he hangs about when following (offset, re-picked now and then).
+    #[serde(skip)]
+    near: Vec2,
+    /// Time to the next woof: a dog barks in bouts of a few woofs with pauses between.
+    #[serde(skip)]
+    bark_t: f32,
 }
 
 /// Smoothed animation state, eased toward per-behaviour targets every frame so poses blend instead of snapping.
@@ -78,13 +93,14 @@ impl Dog {
             6 => -0.45,
             7 => -0.65,
             8 => -0.3,
+            9 => 0.3, // eyes on the butterfly
             _ => 0.05,
         };
         ease(&mut a.pitch, pitch, 5.0);
         ease(&mut a.droop, match st { 3 => 0.6, 2 => 0.15, 5 => -0.1, _ => 0.0 }, 3.0);
         let idle_look = if standing && st != 3 { (t * 0.6).sin() * 0.3 + (t * 1.7).sin() * 0.06 } else { 0.0 };
         ease(&mut a.look, idle_look - (a.yaw_rate * 0.3).clamp(-0.5, 0.5), 4.0);
-        let happy = matches!(st, 0 | 4);
+        let happy = matches!(st, 0 | 4 | 9);
         ease(&mut a.wag, if st == 3 { 0.0 } else if happy { 0.55 } else { 0.25 } * (0.6 + self.bond * 0.6), 3.0);
         a.wag_ph += dt * if happy { 13.0 } else { 6.0 };
         ease(&mut a.dig, (st == 6) as u8 as f32, 6.0);
@@ -100,11 +116,11 @@ impl Dog {
     /// Utility AI: score each behaviour from needs, time, weather and the player, pick the best, then move.
     /// Returns world effects: (urine spot, dig hole, bark, sniff hint).
     #[allow(clippy::too_many_arguments)]
-    pub fn tick(&mut self, dt: f32, player: Vec2, hot: bool, storm_coming: bool, night: bool, story_spot: Option<Vec2>, rng: &mut impl FnMut() -> f32) -> DogFx {
+    pub fn tick(&mut self, dt: f32, player: Vec2, hot: bool, storm_coming: bool, night: bool, story_spot: Option<Vec2>, fly: Option<Vec2>, rng: &mut impl FnMut() -> f32) -> DogFx {
         let (energy_trait, dig_trait, roam) = (ENERGY_TRAIT, DIG_TRAIT, ROAM);
         let mut fx = DogFx::default();
         // never inside a building: a dog found there (an old save, a bad throw) steps out to the nearest open ground
-        if indoors(Vec2::new(self.x, self.z)) {
+        if blocked(Vec2::new(self.x, self.z)) {
             (self.x, self.z) = outside(Vec2::new(self.x, self.z)).into();
         }
         self.hunger = (self.hunger + dt / 14_400.0).min(1.0);
@@ -112,51 +128,105 @@ impl Dog {
         self.energy = (self.energy - dt / 7_200.0 * energy_trait).max(0.0);
         self.state_t -= dt;
         let me = Vec2::new(self.x, self.z);
+        // a butterfly close by: off he goes, now and then (not when he's tired, napping or busy with the ball)
+        if let Some(f) = fly {
+            let keen = self.energy > 0.35 && !matches!(self.state, 3 | 4 | 7 | 9) && me.distance(f) < 14.0;
+            if keen && rng() < dt * 0.08 {
+                self.state = 9;
+                self.state_t = 5.0 + rng() * 6.0;
+            }
+        }
+        if self.state == 9 && fly.is_none() {
+            self.state_t = 0.0; // it's gone
+        }
+        // a wander leg done: pause to sniff, or trot on to the next spot nearby
+        if self.state == 1 && me.distance(Vec2::from(self.target)) < 0.6 && self.legs > 0 {
+            self.legs -= 1;
+            if rng() < 0.4 {
+                self.state = 2;
+                self.state_t = 1.5 + rng() * 3.5;
+                self.target = (me.x, me.y);
+            } else {
+                self.target = self.hop(me, 3.0, 10.0, rng).into();
+            }
+        } else if self.state == 2 && self.state_t <= 0.0 && self.legs > 0 {
+            self.state = 1;
+            self.state_t = 20.0;
+            self.target = self.hop(me, 3.0, 10.0, rng).into();
+        }
         if self.state_t <= 0.0 {
-            // utility scores
-            let follow = 0.3 + self.bond * 0.5 - if hot { 0.25 } else { 0.0 } - if me.distance(player) < 2.5 { 0.3 } else { 0.0 };
-            let explore = 0.25 + roam * 0.4 * self.energy;
+            // utility scores, with a penalty for whatever he's just been doing
+            let was = |s: u8| self.recent.iter().filter(|&&r| r == s).count() as f32 * 0.22;
+            let near_you = me.distance(player) < 4.0;
+            let follow = 0.2 + self.bond * 0.45 - if hot { 0.25 } else { 0.0 } - if near_you { 0.35 } else { 0.0 } - was(0);
+            let explore = 0.3 + roam * 0.4 * self.energy - was(1) * 0.5;
+            let sniff = 0.3 - was(2);
             let nap = (1.0 - self.energy) * 0.9 + if hot { 0.3 } else { 0.0 } + if night { 0.6 } else { 0.0 };
             let drink = self.thirst * 1.1;
             let bark = if storm_coming { 0.8 } else { 0.02 };
-            let dig = dig_trait * (1.0 - self.bond) * 0.5 * self.energy;
+            let dig = dig_trait * (1.0 - self.bond) * 0.5 * self.energy - was(6);
             let ball = if self.has_ball { 0.9 } else { 0.0 };
             let paw = if story_spot.is_some() { 0.35 } else { 0.0 };
-            let opts = [(0u8, follow), (1, explore), (3, nap), (7, drink), (5, bark), (6, dig), (4, ball), (8, paw)];
-            let best = opts.iter().map(|&(s, v)| (s, v + rng() * 0.25)).max_by(|a, b| a.1.total_cmp(&b.1)).unwrap();
+            let opts = [(0u8, follow), (1, explore), (2, sniff), (3, nap), (7, drink), (5, bark), (6, dig), (4, ball), (8, paw)];
+            let best = opts.iter().map(|&(s, v)| (s, v + rng() * 0.35)).max_by(|a, b| a.1.total_cmp(&b.1)).unwrap();
             self.state = best.0;
-            self.state_t = 6.0 + rng() * 14.0;
+            self.recent.rotate_right(1);
+            self.recent[0] = self.state;
+            self.state_t = match self.state {
+                0 => 5.0 + rng() * 8.0,
+                2 => 2.0 + rng() * 4.0,
+                _ => 8.0 + rng() * 14.0,
+            };
+            self.legs = 0;
             self.target = match self.state {
                 1 => {
-                    // anywhere on the lot outside the buildings
-                    let mut t = (20.0 + rng() * 110.0, 2.0 + rng() * 55.0);
-                    for _ in 0..8 {
-                        if !indoors(Vec2::new(t.0, t.1)) {
-                            break;
-                        }
-                        t = (20.0 + rng() * 110.0, 2.0 + rng() * 55.0);
-                    }
-                    t
+                    // mostly a meander of short legs round where he is; now and then a long trot across the lot
+                    self.legs = 1 + (rng() * 4.0) as u8;
+                    self.state_t += self.legs as f32 * 6.0;
+                    if rng() < 0.3 { self.hop(me, 15.0, 60.0, rng) } else { self.hop(me, 3.0, 10.0, rng) }.into()
                 }
-                3 => (62.0 + rng() * 2.0, 45.0 + rng() * 2.0), // under the oak
+                2 => self.hop(me, 1.0, 4.0, rng).into(),
+                3 => {
+                    // a shady or comfy spot: under the oak, by the back porch, or on the lawn near you
+                    let spots = [Vec2::new(62.0 + rng() * 2.0, 44.0 + rng() * 3.0), Vec2::new(41.0 + rng() * 3.0, 23.5), player + Vec2::from_angle(rng() * 6.28) * 5.0];
+                    let p = spots[(rng() * 2.99) as usize];
+                    (if blocked(p) { outside(p) } else { p }).into()
+                }
                 7 => (crate::game::BOWLS.x, crate::game::BOWLS.y), // water bowl by the rear bay
-                6 => (79.5 + (rng() * 4.0).floor() * 3.0, 5.0 + rng() * 8.0),
+                6 => self.hop(me, 2.0, 12.0, rng).into(),
                 8 => story_spot.map_or((self.x, self.z), |s| (s.x, s.y)),
                 _ => (self.x, self.z),
             };
+            self.near = Vec2::from_angle(rng() * std::f32::consts::TAU) * (2.0 + rng() * 3.0);
             if self.state == 1 && rng() < 0.25 {
                 fx.urine = Some(Vec2::new(self.target.0, self.target.1)); // marks on the way round
             }
         }
+        // following: he keeps his own spot near you and shifts it now and then, rather than trailing at heel
+        if self.state == 0 && rng() < dt * 0.15 {
+            self.near = Vec2::from_angle(rng() * std::f32::consts::TAU) * (2.0 + rng() * 3.0);
+        }
+        // a thrown ball beats everything: off after it
+        let fetching = self.ball.filter(|_| !self.has_ball);
+        if let Some(b) = fetching {
+            self.state = 4;
+            self.target = b;
+        }
         let goal = match self.state {
-            0 | 4 => player + (me - player).normalize_or(Vec2::X) * 1.6,
+            4 if fetching.is_some() => Vec2::from(self.target),
+            0 => player + self.near,
+            4 => player + (me - player).normalize_or(Vec2::X) * 1.6,
+            9 => fly.unwrap_or(me),
             _ => Vec2::new(self.target.0, self.target.1),
         };
         let to = goal - me;
         let speed = match self.state {
+            0 if to.length() < 1.0 => 0.0,
+            4 if fetching.is_some() => 5.0,
             0 | 4 => if to.length() > 6.0 { 4.5 } else { 1.8 },
-            1 => 1.4,
-            3 | 5 | 6 | 8 if to.length() < 0.5 => 0.0,
+            9 => 4.2,
+            1 => 1.2 + 0.5 * (self.anim_t * 0.31).sin().abs(),
+            2 | 3 | 5 | 6 | 8 if to.length() < 0.5 => 0.0,
             _ => 1.6,
         };
         self.anim_t += dt;
@@ -164,9 +234,12 @@ impl Dog {
         let mut v = 0.0;
         if to.length() > 0.3 && speed > 0.0 {
             v = speed;
-            let step = to.normalize() * (speed * dt).min(to.length());
-            // ponytail: no path planning, a dog cornered in the house's L re-plans on its next state change
-            let step = slide(me, step);
+            // a dog doesn't walk in straight lines: the heading wanders a little, less as he closes in
+            let wob = if matches!(self.state, 1 | 0) { ((self.anim_t * 0.45).sin() * 0.5 + (self.anim_t * 1.3 + 1.0).sin() * 0.2) * (to.length() / 4.0).min(1.0) } else { 0.0 };
+            let step = Vec2::from_angle(wob).rotate(to.normalize()) * (speed * dt).min(to.length());
+            // ponytail: no path planning; he steers round beds and walls and re-plans on his next state change
+            let (step, side) = steer(me, step, self.side);
+            self.side = side;
             self.x += step.x;
             self.z += step.y;
             let want = step.y.atan2(step.x);
@@ -176,7 +249,13 @@ impl Dog {
             match self.state {
                 3 => self.energy = (self.energy + dt / 900.0).min(1.0),
                 7 => self.thirst = (self.thirst - dt / 20.0).max(0.0),
-                5 => fx.bark = true,
+                5 => {
+                    self.bark_t -= dt;
+                    if self.bark_t <= 0.0 {
+                        fx.bark = true;
+                        self.bark_t = if rng() < 0.3 { 2.0 + rng() * 3.0 } else { 0.45 + rng() * 0.6 };
+                    }
+                }
                 6 if rng() < dt * 0.05 => fx.dig = Some(me),
                 8 => fx.sniff = true,
                 4 if self.has_ball && me.distance(player) < 2.0 => {
@@ -192,15 +271,6 @@ impl Dog {
                 self.has_ball = true;
                 self.state = 4;
                 self.state_t = 20.0;
-            } else if !self.has_ball {
-                self.state = 4;
-                self.target = b;
-                let to = Vec2::new(b.0, b.1) - me;
-                let st = slide(me, to.normalize_or_zero() * (5.0 * dt).min(to.length()));
-                self.x += st.x;
-                self.z += st.y;
-                self.yaw = to.y.atan2(to.x);
-                v = 5.0;
             }
         }
         let dyaw = ((self.yaw - yaw0 + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU)) - std::f32::consts::PI;
@@ -209,26 +279,52 @@ impl Dog {
         self.z = self.z.clamp(0.5, 58.5);
         fx
     }
+    /// A random open spot `lo`–`hi` m from `p`, on the lot and out of buildings and beds.
+    fn hop(&self, p: Vec2, lo: f32, hi: f32, rng: &mut impl FnMut() -> f32) -> Vec2 {
+        for _ in 0..12 {
+            let q = p + Vec2::from_angle(rng() * std::f32::consts::TAU) * (lo + rng() * (hi - lo));
+            if (1.0..134.0).contains(&q.x) && (1.0..58.0).contains(&q.y) && !blocked(q) && !(q.x < 20.0 && q.y < 12.0) {
+                return q;
+            }
+        }
+        p
+    }
     pub fn mood(&self) -> &'static str {
         if self.hunger > 0.7 { "hungry" } else if self.thirst > 0.7 { "thirsty" } else if self.dirt > 0.6 { "muddy" } else if self.bond > 0.7 { "devoted" } else { "content" }
     }
 }
-/// A step that keeps out of buildings: straight on, or sliding along the wall, or not at all.
-fn slide(me: Vec2, step: Vec2) -> Vec2 {
-    [step, step.perp(), -step.perp()].into_iter().find(|d| !indoors(me + *d)).unwrap_or(Vec2::ZERO)
+/// A step that keeps out of buildings and beds: straight on, or turned as little as will do, preferring the side he
+/// chose last time (so he commits to going round a bed one way). Returns the step and that side.
+fn steer(me: Vec2, step: Vec2, side: f32) -> (Vec2, f32) {
+    let side = if side == 0.0 { 1.0 } else { side };
+    let probe = step.normalize_or_zero() * 0.45; // look a body length ahead, not just one frame's step
+    for a in [0.0f32, 0.45, 0.9, 1.35, 1.8, 2.4] {
+        for sg in [side, -side] {
+            let r = Vec2::from_angle(a * sg);
+            if !blocked(me + r.rotate(probe)) && !blocked(me + r.rotate(step)) {
+                return (r.rotate(step), if a == 0.0 { side } else { sg });
+            }
+            if a == 0.0 {
+                break;
+            }
+        }
+    }
+    (Vec2::ZERO, -side)
+}
+/// Where the dog mustn't go: buildings, and the beds and borders (he'd trample the crops).
+pub(crate) fn blocked(p: Vec2) -> bool {
+    let hit = |q: Vec2| matches!(crate::sim::kind_at(q.x, q.y), crate::sim::BUILT | crate::sim::SOIL);
+    // his body, not just his middle: keep a hand's width clear of walls and bed boards
+    [Vec2::ZERO, Vec2::X, -Vec2::X, Vec2::Y, -Vec2::Y].iter().any(|o| hit(p + *o * 0.25))
 }
 /// The nearest open ground to `p` (itself if already outside).
 pub(crate) fn outside(p: Vec2) -> Vec2 {
     (1..60)
         .flat_map(|r| (0..16).map(move |k| p + Vec2::from_angle(k as f32 * std::f32::consts::TAU / 16.0) * (r as f32 * 0.5)))
         .chain([p])
-        .find(|q| !indoors(*q))
-        .filter(|_| indoors(p))
+        .find(|q| !blocked(*q))
+        .filter(|_| blocked(p))
         .unwrap_or(p)
-}
-/// Inside a building footprint (house, shed, greenhouse, compost): the dog keeps out.
-pub(crate) fn indoors(p: Vec2) -> bool {
-    crate::sim::kind_at(p.x, p.y) == crate::sim::BUILT
 }
 #[derive(Default, Debug)]
 pub struct DogFx {
@@ -319,6 +415,91 @@ pub struct Refinish {
     pub lap_marks: bool,
 }
 
+/// A butterfly that drifts in on warm, calm, dry days, flutters from flower to flower, and gets chased by the dog.
+/// Nothing is saved: it's weather, not state.
+#[derive(Clone, Debug, Default)]
+pub struct Butterfly {
+    pub p: glam::Vec3,
+    pub v: glam::Vec3,
+    pub t: f32,      // flap clock
+    goal: glam::Vec3,
+    settle: f32,     // seconds left resting on a flower
+    pub life: f32,   // seconds left before it drifts off the lot
+    pub away: f32,   // seconds until the next one comes
+}
+/// Where butterflies go: the flower borders by the porch and the bay, the old rose bed, the orchard, the lawn.
+const FLOWERS: [(f32, f32); 6] = [(19.3, 14.5), (21.0, 22.0), (47.0, 31.0), (104.0, 46.0), (86.0, 9.0), (60.0, 30.0)];
+impl Butterfly {
+    /// `fair`: warm enough (about 13 °C, or 10 in sun), dry and calm, and daylight. `dog`: where the dog is, if he's close.
+    pub fn tick(&mut self, dt: f32, fair: bool, dog: Option<Vec2>, rng: &mut impl FnMut() -> f32) -> bool {
+        use glam::Vec3;
+        if self.life <= 0.0 {
+            self.away -= dt;
+            if !fair || self.away > 0.0 {
+                return false;
+            }
+            // in from the hedge line, somewhere along the back of the lot
+            self.p = Vec3::new(20.0 + rng() * 100.0, 2.5, 58.0);
+            self.v = Vec3::ZERO;
+            self.life = 90.0 + rng() * 150.0;
+            self.settle = 0.0;
+            self.pick(rng);
+        }
+        self.life -= dt * if fair { 1.0 } else { 6.0 };
+        self.t += dt;
+        let leaving = self.life <= 8.0;
+        if leaving {
+            self.goal = Vec3::new(self.p.x, 4.0, 62.0); // up and over the hedge
+        }
+        // a dog bounding in sends it up and away
+        if let Some(d) = dog {
+            let off = Vec2::new(self.p.x - d.x, self.p.z - d.y);
+            if off.length() < 1.2 {
+                let away = off.normalize_or(Vec2::X) * 3.0;
+                self.goal = Vec3::new((self.p.x + away.x).clamp(2.0, 133.0), 1.6 + rng() * 1.2, (self.p.z + away.y).clamp(2.0, 57.0));
+                self.settle = 0.0;
+                self.v.y += 1.5 * dt * 20.0;
+            }
+        }
+        if self.settle > 0.0 {
+            self.settle -= dt;
+            self.v = Vec3::ZERO;
+            if self.settle <= 0.0 {
+                self.pick(rng);
+            }
+        } else {
+            // erratic flight: steer for the goal, with a jink every beat and a bob with the wingbeat
+            let to = self.goal - self.p;
+            let jink = Vec3::new(rng() - 0.5, (rng() - 0.5) * 0.8, rng() - 0.5) * 6.0;
+            self.v += (to.normalize_or_zero() * 1.6 - self.v) * (2.0 * dt).min(1.0) + jink * dt;
+            self.v.y += (self.t * 9.0).sin() * 0.6 * dt;
+            self.p += self.v * dt;
+            self.p.y = self.p.y.clamp(0.25, 4.5);
+            if to.length() < 0.35 && !leaving {
+                if rng() < 0.6 {
+                    self.settle = 2.0 + rng() * 6.0; // land and bask
+                } else {
+                    self.pick(rng);
+                }
+            }
+        }
+        if leaving && self.p.z > 59.5 || self.life < -5.0 {
+            self.life = 0.0;
+            self.away = 60.0 + rng() * 240.0;
+            return false;
+        }
+        true
+    }
+    fn pick(&mut self, rng: &mut impl FnMut() -> f32) {
+        let (x, z) = FLOWERS[(rng() * FLOWERS.len() as f32) as usize % FLOWERS.len()];
+        self.goal = glam::Vec3::new(x + (rng() - 0.5) * 3.0, 0.35 + rng() * 0.6, z + (rng() - 0.5) * 3.0);
+    }
+    /// Seen at all (in the air or basking).
+    pub fn here(&self) -> bool {
+        self.life > 0.0
+    }
+}
+
 pub const RADIO: [&str; 5] = ["Rock 98", "Country Gold", "Classic Hits", "Chill FM", "SportsTalk 1210"];
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
@@ -338,6 +519,8 @@ pub struct Life {
     pub radio_on: bool,
     pub radio_ch: u8,
     pub weekend_score: f32,
+    #[serde(skip)]
+    pub fly: Butterfly,
 }
 impl Life {
     pub fn new() -> Self {
@@ -420,23 +603,23 @@ mod tests {
             (s >> 40) as f32 / 16_777_216.0
         };
         let mut marks = 0;
-        assert!(!indoors(Vec2::new(d.x, d.z)), "a new dog starts outside the house");
+        assert!(!blocked(Vec2::new(d.x, d.z)), "a new dog starts outside the house");
         for i in 0..20_000 {
             // the owner walks between the front lawn and the back garden, so the dog has to get round the house
             let player = if (i / 3000) % 2 == 0 { Vec2::new(12.0, 16.0) } else { Vec2::new(44.0, 26.0) };
-            let fx = d.tick(0.1, player, false, false, false, None, &mut rng);
+            let fx = d.tick(0.1, player, false, false, false, None, None, &mut rng);
             marks += fx.urine.is_some() as u32;
-            assert!(!indoors(Vec2::new(d.x, d.z)), "the dog walked into a building at ({}, {})", d.x, d.z);
+            assert!(!blocked(Vec2::new(d.x, d.z)), "the dog walked into a building at ({}, {})", d.x, d.z);
         }
         assert!(marks > 0, "the dog marks the lawn now and then");
         // a dog already inside (an old save) gets out at once; a ball on the roof never drags him in
         (d.x, d.z) = (28.0, 15.0);
-        d.tick(0.1, Vec2::new(12.0, 16.0), false, false, false, None, &mut rng);
-        assert!(!indoors(Vec2::new(d.x, d.z)), "stuck indoors at ({}, {})", d.x, d.z);
+        d.tick(0.1, Vec2::new(12.0, 16.0), false, false, false, None, None, &mut rng);
+        assert!(!blocked(Vec2::new(d.x, d.z)), "stuck indoors at ({}, {})", d.x, d.z);
         d.ball = Some((28.0, 15.0));
         for _ in 0..600 {
-            d.tick(0.1, Vec2::new(12.0, 16.0), false, false, false, None, &mut rng);
-            assert!(!indoors(Vec2::new(d.x, d.z)), "chased the ball into the house at ({}, {})", d.x, d.z);
+            d.tick(0.1, Vec2::new(12.0, 16.0), false, false, false, None, None, &mut rng);
+            assert!(!blocked(Vec2::new(d.x, d.z)), "chased the ball into the house at ({}, {})", d.x, d.z);
         }
         assert!(d.x > 0.0 && d.x < 135.0 && d.z > 0.0 && d.z < 60.0);
         let mut l = Life::new();
@@ -452,5 +635,64 @@ mod tests {
         assert!(l.cook.done && !l.cook.ruined && (8.0..16.0).contains(&(mins / 60.0)), "a 10-14 h brisket, took {:.1} h", mins / 60.0);
         let dir = fall_direction(0.0, 0.0, 0.0, 0.0, 0.0, true, 0.0);
         assert!(dir.abs() < 0.01, "falls toward the notch");
+    }
+
+    /// He keeps off the beds, roams rather than shuttling between you and one spot, and chases a butterfly now and then.
+    /// A storm coming sets him barking: woofs come in bouts, a few a second at most, never one per frame.
+    #[test]
+    fn barks_come_in_bouts() {
+        let mut d = Dog::new("Rex");
+        let mut s = 5u64;
+        let mut rng = || {
+            s = crate::sim::hash(s);
+            (s >> 40) as f32 / 16_777_216.0
+        };
+        let (mut woofs, mut barking) = (0, 0.0);
+        for _ in 0..60 * 120 {
+            let fx = d.tick(1.0 / 60.0, Vec2::new(20.0, 30.0), false, true, false, None, None, &mut rng);
+            woofs += fx.bark as u32;
+            barking += (d.state == 5) as u32 as f32 / 60.0;
+        }
+        let rate = woofs as f32 / barking.max(1.0);
+        assert!(barking > 10.0 && (0.5..2.2).contains(&rate), "{woofs} woofs in {barking:.0} s of barking");
+    }
+
+    #[test]
+    fn dog_roams_keeps_off_beds_and_chases_butterflies() {
+        let mut d = Dog::new("Rex");
+        (d.x, d.z) = (84.0, 16.0); // by the kitchen garden
+        let mut s = 11u64;
+        let mut rng = || {
+            s = crate::sim::hash(s);
+            (s >> 40) as f32 / 16_777_216.0
+        };
+        let player = Vec2::new(70.0, 25.0);
+        let (mut cells, mut near, mut switches) = (std::collections::HashSet::new(), 0, vec![]);
+        let mut fly = Butterfly { away: 0.0, ..Default::default() };
+        let (mut chases, mut flushed) = (0, 0);
+        for i in 0..36_000 {
+            d.energy = d.energy.max(0.6); // keep him awake: this is about roaming
+            let here = fly.tick(0.1, i > 18_000, Some(Vec2::new(d.x, d.z)), &mut rng).then(|| glam::Vec3Swizzles::xz(fly.p));
+            let was = d.state;
+            let was_near = fly.here() && Vec2::new(d.x, d.z).distance(glam::Vec3Swizzles::xz(fly.p)) < 1.2;
+            d.tick(0.1, player, false, false, false, None, here, &mut rng);
+            let p = Vec2::new(d.x, d.z);
+            assert!(!blocked(p), "in a bed or building at ({}, {}) doing {}", d.x, d.z, DOG_STATES[d.state as usize]);
+            cells.insert(((p.x / 5.0) as i32, (p.y / 5.0) as i32));
+            near += (p.distance(player) < 4.0) as u32;
+            if d.state != was {
+                switches.push(d.state);
+                chases += (d.state == 9) as u32;
+            }
+            flushed += (was_near && fly.v.y > 0.5) as u32;
+        }
+        assert!(cells.len() > 40, "roams the lot: {} 5 m cells visited", cells.len());
+        assert!((near as f32) < 36_000.0 * 0.4, "not glued to you: {:.0}% of the time within 4 m", near as f32 / 360.0);
+        // not a come-go-come shuttle: plenty of other behaviours between visits to you
+        let follows = switches.iter().filter(|&&s| s == 0).count();
+        assert!(follows * 3 < switches.len(), "following is {follows} of {} changes of mind", switches.len());
+        assert!(chases > 0, "chased the butterfly at least once");
+        assert!(flushed > 0, "and put it up when he got close");
+        let _ = glam::Vec3::ZERO;
     }
 }

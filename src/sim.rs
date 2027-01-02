@@ -151,6 +151,22 @@ pub const BOXES: &[Bx] = &[
 fn inr(x: f32, z: f32, x0: f32, z0: f32, x1: f32, z1: f32) -> bool {
     x >= x0 && x < x1 && z >= z0 && z < z1
 }
+/// Realistic mode, "arrive in the morning": if the sun is low or down at the city's local minute `start`, the next
+/// sunrise plus an hour (a winter 08:00 in York is still before dawn); otherwise `start` itself.
+pub fn arrival(lat: f32, start: f64) -> f64 {
+    if sun_dir(lat, start).y > 0.09 {
+        return start;
+    }
+    let mut t = start;
+    while sun_dir(lat, t).y > 0.0 && t < start + 1440.0 {
+        t += 10.0; // the sun's still up but setting: wait for it to go down first
+    }
+    while sun_dir(lat, t).y <= 0.0 && t < start + 2880.0 {
+        t += 5.0;
+    }
+    (t / 5.0).round() * 5.0 + 60.0
+}
+
 pub fn kind_at(x: f32, z: f32) -> u8 {
     // house footprint (garage, front bay, main house, rear bay, porches), shed, greenhouse, compost
     let built = [(20., 3.95, 27.8, 12.6), (20., 12., 24.4, 17.6), (24.4, 7., 33., 24.3), (33., 19.7, 37.8, 24.3), (33., 7.5, 39., 19.7), (20.7, 17.6, 24.4, 24.1), (26.2, 24.3, 27.7, 25.), (95., 3., 101., 9.), (62., 3., 76., 13.), (95., 11., 99., 14.)];
@@ -181,6 +197,7 @@ pub struct Turf {
     pub health: Vec<f32>, // 0-1
     pub stripe: Vec<f32>, // bend strength 0-1
     pub sdir: Vec<u8>,    // bend direction 0:+x 1:-x 2:+z 3:-z
+    pub torn: Vec<bool>,  // a blunt blade's grey torn tips (until the next clean cut)
     pub kind: Vec<u8>,
     pub dirty: Option<[usize; 4]>, // x0,z0,x1,z1 cells
 }
@@ -188,7 +205,7 @@ pub struct Turf {
 impl Turf {
     pub fn new(seed: u64) -> Self {
         let n = TW * TH;
-        let (mut t, s) = (Turf { h: vec![0.; n], health: vec![0.; n], stripe: vec![0.; n], sdir: vec![0; n], kind: vec![0; n], dirty: None }, seed + 77);
+        let (mut t, s) = (Turf { h: vec![0.; n], health: vec![0.; n], stripe: vec![0.; n], sdir: vec![0; n], torn: vec![false; n], kind: vec![0; n], dirty: None }, seed + 77);
         for z in 0..TH {
             for x in 0..TW {
                 let (fx, fz) = ((x as f32 + 0.5) / 10.0, (z as f32 + 0.5) / 10.0);
@@ -263,7 +280,7 @@ impl Turf {
         (cut, scalped)
     }
     pub fn rgba(&self, i: usize) -> [u8; 4] {
-        [self.h[i].min(255.0) as u8, (self.health[i] * 255.0) as u8, self.sdir[i] << 6 | (self.stripe[i] * 63.0) as u8, self.kind[i]]
+        [self.h[i].min(255.0) as u8, (self.health[i] * 255.0) as u8, self.sdir[i] << 6 | (self.torn[i] as u8) << 5 | (self.stripe[i] * 31.0) as u8, self.kind[i]]
     }
     pub fn cell(&self, x: f32, z: f32) -> Option<usize> {
         (x >= 0.0 && z >= 0.0 && x < 135.0 && z < 60.0).then(|| (z * 10.0) as usize * TW + (x * 10.0) as usize)
@@ -513,6 +530,15 @@ impl World {
         w.refresh_weather();
         w.clean_cache = w.surfaces.iter().map(|s| s.clean_pct()).collect();
         w.bake_shade();
+        w.mark_buried();
+        // moving in mid-autumn: the leaves that fell before you came are already lying (the garden's been left to itself)
+        let d = day_of_year(w.day());
+        let d = if w.lat < 0.0 { (d + 182.0) % 365.0 } else { d };
+        let fallen: f32 = (285..(d as i32).min(330)).map(|k| leaf_fall_rate(k as f32, false)).sum::<f32>() * if d >= 330.0 { 0.7 } else { 1.0 };
+        if fallen > 0.0 {
+            w.env.leaf_fall(fallen, Vec2::ZERO, w.seed);
+            w.env.gutter_clog = (fallen * 0.4).min(1.0);
+        }
         w.mow_h = w.deck_h();
         let day = (start / 1440.0).floor() as i64;
         w.env.post(day, "The previous owner's solicitor", "Welcome to the house", "The keys are under the mat. The garden has been left to itself for a while, I'm afraid. The pressure washer and mower are in the garage; the tap is by the garage door.");
@@ -948,7 +974,7 @@ impl World {
         s
     }
 
-    fn flatten(&mut self, c: Vec2, r: f32, dir: f32) {
+    pub(crate) fn flatten(&mut self, c: Vec2, r: f32, dir: f32) {
         let (x0, x1) = (((c.x - r) * 10.0).max(0.0) as usize, (((c.x + r) * 10.0).max(0.0) as usize + 1).min(TW));
         let (z0, z1) = (((c.y - r) * 10.0).max(0.0) as usize, (((c.y + r) * 10.0).max(0.0) as usize + 1).min(TH));
         if x0 >= x1 || z0 >= z1 {
@@ -1087,7 +1113,7 @@ impl World {
         let right = Vec3::new(-self.yaw.sin(), 0.0, self.yaw.cos());
         let mut speed: f32 = if i.crouch { 0.8 } else if i.sprint { 4.0 } else { 1.6 };
         if self.tool == T_SHOVEL || self.env.held.is_some() {
-            speed = speed.min(1.2);
+            speed = speed.min(1.2) * (1.0 - self.shovel_kg() / 45.0).max(0.55); // a heavy blade of wet snow slows you
         }
         if self.tool == T_MOWER {
             speed = if self.mower_def().ride && i.use_ { self.mow_speed_cap() } else { speed.min(self.mow_speed_cap()) };
@@ -1219,6 +1245,9 @@ impl World {
                     if self.dry_days >= 21.0 {
                         self.prompt = "Hosepipe ban in force: a neighbour may report you".into(); // the ban matters more than a kink
                     }
+                    if self.hour().t < 0.5 && self.prompt.is_empty() {
+                        self.prompt = "Below freezing: the rinse water will ice over the ground. Grit it afterwards".into();
+                    }
                     sprays = self.spray(eye, look, dt);
                     self.spraying = self.spraying.filter(|&si| washable(si)); // the spray just runs off the house and greenhouse
                 }
@@ -1231,20 +1260,7 @@ impl World {
                 }
             }
             T_MOWER => self.mow(i.use_, dt),
-            T_SHOVEL if i.use_ => {
-                let blade = self.pos.xz() + fwd.xz() * 0.7;
-                if self.env.snow_at(blade.x, blade.y) < 0.3 {
-                    self.prompt = "Nothing to shovel here".into();
-                }
-                if let Some(prev) = self.last_mow {
-                    if prev.distance(blade) > 0.05 {
-                        self.env.shovel(prev, blade, 0.28);
-                        self.last_mow = Some(blade);
-                    }
-                } else {
-                    self.last_mow = Some(blade);
-                }
-            }
+            T_SHOVEL => self.shovel(i.use_, fwd, eye, look),
             T_SALT if i.use_ && self.x.spread_mode != 0 => {
                 self.spread2(self.pos.xz() + fwd.xz() * 1.4, dt);
             }
@@ -1280,12 +1296,13 @@ impl World {
                     if prev.distance(deck) > 0.05 {
                         self.env.leaf_bag = (self.env.leaf_bag + self.env.rake(prev, deck, 0.35)).min(1.0);
                         self.last_mow = Some(deck);
+                        self.x.sounds.push("rake".into());
                     }
                 } else {
                     self.last_mow = Some(deck);
                 }
             }
-            T_SHOVEL | T_SALT | T_RAKE | T_WASHER => self.last_mow = None,
+            T_SALT | T_RAKE | T_WASHER => self.last_mow = None,
             _ => {
                 self.last_mow = None;
                 self.tool2(i.use_, dt, fwd, eye, look);
@@ -1633,6 +1650,20 @@ impl World {
         t
     }
 
+    /// Frost lingers longest over things buried shallow (the old path, and rubble and objects in the top 30 cm): flag
+    /// their turf cells for the frost shader (kind bit 64). Called after the soil changes: a new lot, a load, a dig filled.
+    pub fn mark_buried(&mut self) {
+        use crate::soil::{C_OBJECT, C_RUBBLE, SCELL, SW};
+        for i in 0..self.turf.kind.len() {
+            let (x, z) = ((i % TW) as f32 / 10.0 + 0.05, (i / TW) as f32 / 10.0 + 0.05);
+            let path = crate::env::buried_at(x, z) & crate::env::B_PATH;
+            let si = (z / SCELL) as usize * SW + (x / SCELL) as usize;
+            let hard = self.soil.cause.get(si).is_some_and(|&c| matches!(c, C_OBJECT | C_RUBBLE) && self.soil.depth[si] <= 30);
+            self.turf.kind[i] = (self.turf.kind[i] & !crate::env::B_PATH) | if hard { crate::env::B_PATH } else { path };
+        }
+        self.turf.dirty = Some([0, 0, TW, TH]);
+    }
+
     /// Curb appeal 0-100 from what a passer-by sees: front 70%, back 30%.
     pub fn curb_appeal(&self) -> (f32, Vec<(String, f32)>) {
         let lawn = |x0: usize, x1: usize| {
@@ -1883,6 +1914,7 @@ impl World {
         if !s.soil.is_empty() && !w.soil.unpack(&s.soil) {
             web_log("soil grid unreadable; regenerated");
         }
+        w.mark_buried();
         w.mow_h = w.deck_h();
         [w.env.washer_drained, w.env.washer_broken, w.env.ban_sent, w.env.tap_frozen] = s.flags;
         [w.env.frost, w.env.frost_melt, w.env.gutter_clog, w.env.leaf_bag, w.env.snow_on_path_days, w.env.frozen_hours] = s.env2;
@@ -2061,6 +2093,17 @@ struct SaveDataV1 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn arrival_is_an_hour_after_sunrise() {
+        let day = 20089.0 * 1440.0; // 1 Jan 2025, local midnight
+        let t = super::arrival(54.0, day + 8.0 * 60.0); // York, 08:00 in January: still dark
+        let h = (t - day) / 60.0;
+        assert!((9.0..9.9).contains(&h), "York in January: arrive about 09:20, got {h:.2}");
+        let t = super::arrival(54.0, day + 22.0 * 60.0); // 22:00: the next morning
+        assert!(((t - day) / 60.0 - 24.0 - 9.3).abs() < 0.6);
+        let noon = day + 12.0 * 60.0;
+        assert_eq!(super::arrival(54.0, noon), noon, "daylight: arrive now");
+    }
     use super::*;
     fn world() -> World {
         World::new(NewGame { seed: 7, mode: 1, preset: 0, lat: 51.0, lon: 0.0, city: String::new(), start_min: 29_000_000.0 })
@@ -2241,11 +2284,15 @@ mod tests {
             *c = 10.0;
         }
         let total: f32 = w.env.snow.iter().sum();
-        let moved = w.env.shovel(Vec2::new(5.0, 8.0), Vec2::new(15.0, 8.0), 0.28);
-        assert!(moved > 100.0);
+        // a blade's worth lifts off the strip; what it can't hold rolls off its ends; nothing is lost
+        let load = w.env.scoop(Vec2::new(5.0, 8.0), Vec2::new(6.2, 8.0), 0.28, 0.045);
+        assert!((load - 0.045).abs() < 1e-4, "the blade fills to its capacity ({load})");
         let after: f32 = w.env.snow.iter().sum();
-        assert!((total - after).abs() / total < 1e-3, "mass is conserved");
-        assert!(w.env.snow_at(10.0, 8.0) < 2.0 && w.env.snow_at(10.0, 8.7) > 10.0, "a pile grows beside the cleared strip");
+        assert!((total - after - load / crate::env::CELL_M3).abs() / total < 1e-3, "mass is conserved");
+        assert!(w.env.snow_at(5.6, 8.0) < 1.0 && w.env.snow_at(5.6, 8.45) > 10.0, "a cleared strip, windrows at the blade's ends");
+        w.env.dump(Vec2::new(8.0, 14.0), 0.35, load);
+        let thrown: f32 = w.env.snow.iter().sum();
+        assert!((total - thrown).abs() / total < 1e-3 && w.env.snow_at(8.0, 14.0) > 15.0, "the throw lands as a heap");
         w.env.spawn_debris(30, Vec2::new(1.0, 0.0), 3, false);
         assert!(!w.env.debris.is_empty());
     }

@@ -356,7 +356,8 @@ impl Garden {
             gh.t = 6.0;
         }
         gh.rh = (gh.rh + if gh.vents { (rh_out - gh.rh) * 0.5 } else { 0.04 }).clamp(0.2, 1.0);
-        if gh.rh > 0.85 && !gh.vents {
+        if gh.rh > 0.85 && !gh.vents && gh.t > 12.0 {
+            // mildew wants warm, damp, still air: a cold shut greenhouse is damp but nothing grows
             gh.mildew = (gh.mildew + 0.01).min(1.0);
         } else {
             gh.mildew = (gh.mildew - 0.005).max(0.0);

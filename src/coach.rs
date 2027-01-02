@@ -188,7 +188,7 @@ impl World {
             ("broken", self.env.washer_broken, "The washer pump cracked",
                 "Water left in the pump froze and split it. Fix it at the workbench behind the garage ([E]): Pressure washer › Pump › Replace. Next time drain it before a frost."),
             ("tap_frozen", self.env.tap_frozen, "The tap is frozen",
-                "The outdoor tap by the garage is frozen solid: no washing or hosing until it's above freezing again."),
+                "The outdoor tap by the garage is frozen solid: no washing or hosing. Pour a kettle of warm water over it ([E] at the tap), never boiling, or wait for a thaw. It freezes again after a few hours below −1 °C."),
             ("frost", warned("Frost"), "Frost tonight",
                 "Water left in the pressure washer freezes and cracks the pump. Take the washer ([2]) to the garage and press [E] to drain it. Tender crops outdoors die below 0 °C: grow them on the greenhouse benches. A greenhouse heater (Shop › Tools) keeps those above freezing; switch it on in [P] › Garden."),
             ("power", !self.power(), "Power cut",
@@ -262,7 +262,7 @@ impl World {
             ("mow_wet", t == T_MOWER && (self.wet > 0.3 || self.env.frost > 0.3), "Wet grass",
                 "Wet or frosted grass tears and clumps instead of cutting. Wait until it's dry."),
             ("shovel", t == T_SHOVEL, "The snow shovel",
-                "Push it along the front path and the driveway. Then grit what's left (spreader, Grit) so it doesn't freeze."),
+                "Hold the mouse button and push forward along the path: the blade fills (about 45 L), then ploughs. Let go to throw the load where you're looking, so aim at the lawn, not the path. Wet snow near 0 °C weighs three times as much as powder. Grit what's left (spreader [5], Grit) so it doesn't freeze to ice."),
             ("spreader", t == T_SALT, "The spreader",
                 "The wheel picks what's loaded: grit, fertiliser, grass seed, lime, sulfur or nematodes. Walk straight lines: overlaps burn, gaps stay pale. Test the soil first (soil kit) before lime or sulfur."),
             ("rake", t == T_RAKE, "The rake",
@@ -276,7 +276,7 @@ impl World {
             ("soil_kit", t == T_KIT, "The soil kit",
                 "Every yellow patch has one cause. The wheel picks the test: probe (buried rubble, slabs), moisture meter (leaks, dry spots), penetrometer (compaction), test strip (food, pH), lab test (full report by post), turf pull (grubs), metal detector. [P] › Lawn says which to try."),
             ("spade", t == T_SPADE, "The spade",
-                "Dig where the soil kit found something: hold the mouse button on the spot. The first strokes lift the turf, then you go down through topsoil. [E] lifts out what you hit, the wheel switches to backfill, and you fill the hole level."),
+                "Dig where the soil kit found something: hold the mouse button on the spot. The first stroke cuts and lifts the turf, then each stroke lifts a spit: quick in topsoil, slow in clay, hopeless in frozen ground. [E] lifts out what you hit, the wheel switches to backfill, and you fill the hole level."),
             ("aerator", t == T_AERATE, "Lawn care",
                 "The wheel picks aerate (compacted soil), scarify (thatch and moss) or top-dress (level and feed). Spring or autumn, on a damp lawn, not a wet one."),
             ("seeds", t == T_SEEDS, "Seeds and trowel",
@@ -329,6 +329,7 @@ impl World {
         let month = civil(self.day()).1;
         let autumn_month = if self.lat < 0.0 { 5 } else { 11 };
         let blade = self.x.machines.iter().find(|m| m.id == MOWER_IDS[self.x.mower as usize % MOWER_IDS.len()]).map_or(1.0, |m| m.parts.iter().filter(|x| x.name.contains("lade")).map(|x| x.cond).fold(1.0, f32::min));
+        let here_soil = crate::soil::cell(p.x, p.y).filter(|_| self.turf.cell(p.x, p.y).is_some_and(|c| crate::soil::is_lawn(self.turf.kind[c])));
         let dog_paws = self.x.life.dog.as_ref().is_some_and(|d| d.state == 8 && Vec2::new(d.x, d.z).distance(p) < 20.0);
         let more: &[(&str, bool, &str, &str)] = &[
             // tool care: something's broken or wearing out
@@ -380,6 +381,25 @@ impl World {
             ("panes", gh.broken_panes > 0, "Cracked panes",
                 "Cold gets in through the gaps. New panes are in the Shop (Garden). They arrive as boxes on the driveway, and unpacking them ([E]) fits them."),
             // the lawn: finding what's wrong, digging it out
+            ("lawn_weeds", here_soil.is_some_and(|i| matches!(self.soil.weed[i], 1..=3) && self.soil.weed_d[i] > 0.3), "Weeds in the lawn",
+                "A few? Empty hands ([H]) and [E] pulls them out, root and all; crabgrass has to come out before it seeds. A lawn full of dandelions and clover: spreader ([5]), wheel to Lawn weedkiller (Shop › Lawn), which spares the grass. Moss wants scarifying instead; a well-fed lawn keeps them all out."),
+            ("fungus", here_soil.is_some_and(|i| self.soil.fungus[i] > 0.5), "Lawn fungus",
+                "Rings of dark grass, brown blotches or toadstools: a fungus in the soil. Spreader ([5]), wheel to Lawn fungicide (Shop › Lawn). Water at dawn, never at dusk, and feed a hungry lawn: fungus loves both."),
+            // the dog, the woodpile, cooking, projects
+            ("dog", self.x.life.dog.as_ref().is_some_and(|d| Vec2::new(d.x, d.z).distance(p) < 6.0), "Your dog",
+                "He roams the lot and keeps you company. [B] throws his ball. His bowls are by the back porch ([E] fills them; food from the Shop). A muddy dog gets a bath from the hose. [P] › Dog shows how he's doing."),
+            ("dog_hungry", self.x.life.dog.as_ref().is_some_and(|d| d.hunger > 0.7 || d.thirst > 0.8), "He's hungry",
+                "Fill his bowls: [E] at the bowls by the back porch. Out of food? Dog food is in the Shop (Home)."),
+            ("dog_spots", self.x.life.dog.is_some() && here_soil.is_some_and(|i| self.soil.urine[i] > 0.3), "Yellow spots with green rings",
+                "Dog wee: too much nitrogen in one spot burns the grass, and a ring round it grows lush. Water the spot well. A gravel potty area (Build) near the house gives him somewhere else to go."),
+            ("rounds", self.x.life.woodpile.rounds > 0, "Logs to split",
+                "Cut wood lands at the woodpile by the compost bays as rounds. [E] there splits and stacks them. Green wood needs 6 to 12 months to season before it burns well in the fire ring."),
+            ("cook", self.x.garden.placed.iter().any(|it| matches!(it.id.as_str(), "grill" | "kettle" | "smoker") && Vec2::new(it.x, it.z).distance(p) < 3.0), "Cooking outside",
+                "[E] puts food on (burgers or steaks for the grill, brisket for the smoker; from the Shop) and [E] again checks it. A brisket smokes for 10 to 14 hours: come back every hour or so to add fuel."),
+            ("project", !self.x.life.projects.is_empty(), "A project on the go",
+                "Work it a stage at a time: [E] at the site. Each stage needs its materials on site (Shop › Build) and some need a tool (the auger digs post holes). Concrete has to cure for a day or two: plan round the rain."),
+            ("frost_clue", self.env.frost > 0.5 && (0.05..0.3).contains(&sun_dir(self.lat, self.game_min).y), "Frost that won't melt",
+                "As the sun clears the frost, look at the lawn: where it lingers in lines or patches, something hard is buried shallow (an old path, stone, a find). Take the soil kit ([0]) there and probe."),
             ("dog_paw", dog_paws, "Your dog's pawing at the lawn",
                 "Dogs smell what's buried. Take the soil kit ([0]) to the spot and push the probe in (mouse button)."),
             ("probe_hit", c.flagged("probe_hit"), "Something's down there",
@@ -387,13 +407,33 @@ impl World {
             ("hole", self.dig.is_some(), "An open hole",
                 "You can only have one hole at a time. When you've lifted out what's down there, turn the wheel to switch the spade to backfill, and fill the hole back to level."),
             ("reseed", c.flagged("filled"), "Reseed the patch",
-                "Bare soil won't green up by itself. Spreader ([5]), wheel to Grass seed, one pass over the patch. It knits in over 2 to 3 weeks; water it if it's dry."),
+                "Bare soil won't green up by itself. Spreader ([5]), wheel to Grass seed, one pass over the patch. It knits in over 2 to 3 weeks; water it if it's dry. Turf rolls (Shop › Lawn) in the shed go down by themselves the next time you fill a hole."),
             ("find", !self.x.story.found.is_empty(), "A piece of the past",
                 "Finds go on the memory board ([P] › Memories). Show them to Ruth over the west fence ([E]): she knows who lived here, and her stories hint at where to look next."),
             ("strip", c.flagged("strip"), "Reading a test strip",
                 "Low N: lawn fertiliser. Low pH (acid, under 6): garden lime. High pH (over 7.5): sulfur. All go on with the spreader ([5]), in straight lines that don't overlap."),
             ("metal_det", self.x.eco.has("metal_detector") && t == T_KIT, "The metal detector",
                 "Soil kit, wheel to Metal detector. Sweep the lawn slowly: it beeps faster as you get close. Then probe and dig."),
+            ("black_ice", c.flagged("black_ice"), "Black ice",
+                "Below freezing, the rinse water doesn't run off: it freezes on the concrete. Grit it (spreader [5], wheel to Grit), and save washing for a day above freezing."),
+            ("wash_cold", t == T_WASHER && pr.starts_with("Below freezing"), "Washing in a frost",
+                "It's below freezing: whatever you rinse ices over as a slippery sheet. Grit it afterwards (spreader [5], Grit), or wait for a milder day."),
+            ("ruth", p.distance(RUTH) < 7.0, "Ruth, next door",
+                "Your neighbour over the west fence has lived here all her life. Press [E] to talk: bring her what you find and she remembers who it belonged to."),
+            ("porch", p.distance(PORCH) < 3.0, "The back porch",
+                "[E] sits you down on the steps: time slips by faster while you rest. [E] again to get up. The back door's just there: [E] at the fridge for a drink."),
+            ("fridge", p.distance(FRIDGE) < 3.0, "The fridge",
+                "[E] at the back door opens the fridge. Water or a soft drink cools you down in a heatwave. A beer means no power tools, ladders or ride-on until the next morning."),
+            ("fruit", self.x.garden.trees.iter().any(|t| t.sp < 255 && !t.dead && t.fruit > 0.5 && Vec2::new(t.x, t.z).distance(p) < 5.0), "Fruit's ready",
+                "Walk up to the tree and press [E] to pick it. Windfalls rot on the grass and bring wasps; sell the good fruit at the roadside stand by the gate."),
+            ("deadhead", self.x.garden.plant_near(p + glam::Vec2::new(self.yaw.cos(), self.yaw.sin()), 0.6).is_some_and(|i| self.x.garden.plants[i].stage == 5), "Faded flowers",
+                "Empty hands ([H]) and [E] on a faded flower to deadhead it: the plant puts its energy into new buds instead of seed."),
+            ("camera", self.x.eco.has("camera"), "The camera",
+                "[K] raises it: wheel zooms, [Space] or click takes the shot. Photos go in [P] › Photos. Before-and-after shots of a job are oddly satisfying."),
+            ("build", self.x.build.is_some(), "Placing something",
+                "A ghost shows where it goes. Wheel to turn it, click to place, [Esc] to cancel. It needs flat, open ground."),
+            ("tap_thaw", self.env.tap_frozen && p.distance(glam::Vec2::new(TAP3.x, TAP3.z)) < 3.0, "A frozen tap",
+                "[E] pours a kettle of warm (not boiling) water over it, and it runs again. Left on in a hard frost, it'll freeze again in a few hours."),
         ];
         let allowed = |k: &str| c.guided == 0 || URGENT.iter().any(|&(u, step)| u == k && c.guided >= step);
         rows.iter().chain(extra.iter()).chain(more.iter()).find(|r| r.1 && !c.has(r.0) && allowed(r.0)).map(|r| (r.0.to_string(), r.2.to_string(), r.3.to_string()))
@@ -635,6 +675,68 @@ mod tests {
         at(&mut w, 6.0, 21.7, 0.0, -0.3);
         frames(&mut w, T_SHOVEL, 30 * 8, Input { use_: true, fwd: 1.0, ..Default::default() });
         assert!(w.env.snow_at(10.0, 21.7) < s0, "shovelling the path clears it");
+    }
+
+    /// The shovel fills, spills, and throws where you look; wet snow, frost and ice change how the other tools behave.
+    #[test]
+    fn winter_tools_behave_like_the_real_thing() {
+        let mut w = world_on(20);
+        event(&mut w, 6, 0, 3.0); // a hard frost
+        hours(&mut w, 20.0);
+        assert!(w.hour().t < 0.0, "below freezing ({})", w.hour().t);
+        // shovel: a full blade, then ploughing; pulling it back lifts nothing; letting go throws it onto the lawn
+        w.env.snow.iter_mut().for_each(|c| *c = 15.0);
+        at(&mut w, 4.0, 18.6, 0.0, -0.3);
+        frames(&mut w, T_SHOVEL, 60, Input { use_: true, fwd: 1.0, ..Default::default() });
+        assert!(w.x.shovel_load > 0.044 && w.prompt.starts_with("Blade full"), "{} {}", w.x.shovel_load, w.prompt);
+        assert!(w.env.snow_at(5.0, 18.6) < 1.0, "the path behind the blade is clear");
+        let lawn = w.env.snow_at(5.2, 20.6);
+        let px = w.pos.x;
+        at(&mut w, px, 18.6, std::f32::consts::FRAC_PI_2, -0.6); // turn to face the front lawn
+        frames(&mut w, T_SHOVEL, 2, Input::default());
+        assert!(w.x.shovel_load == 0.0 && w.env.snow_at(w.pos.x, 21.2) > lawn + 5.0, "thrown onto the lawn you look at");
+        let before = w.env.snow_at(6.0, 18.6);
+        at(&mut w, 7.0, 18.6, 0.0, -0.3);
+        frames(&mut w, T_SHOVEL, 30, Input { use_: true, fwd: -1.0, ..Default::default() });
+        assert!(w.x.shovel_load == 0.0 && w.env.snow_at(6.0, 18.6) >= before, "dragging it backwards scoops nothing");
+        // the mower won't cut through snow, and frosted grass browns in its tracks
+        w.x.eco.add("mower_e", 1.0);
+        w.x.mower = 1;
+        at(&mut w, 60.0, 35.0, 0.0, -0.5);
+        frames(&mut w, T_MOWER, 20, Input { use_: true, fwd: 1.0, ..Default::default() });
+        assert!(w.prompt.starts_with("Snow on the lawn"), "{}", w.prompt);
+        w.env.snow.iter_mut().for_each(|c| *c = 0.0);
+        w.env.frost = 1.0;
+        let hi = |w: &World| (0..w.turf.h.len()).filter(|&i| w.turf.h[i] > 60.0).count();
+        let _ = hi(&w);
+        w.x.deck_i = 9;
+        frames(&mut w, T_MOWER, 60, Input { use_: true, fwd: 1.0, ..Default::default() });
+        assert!(w.prompt.starts_with("Frosty grass"), "{}", w.prompt);
+        // washing below freezing: a warning, then the rinse water on the driveway is black ice underfoot
+        w.env.frost = 0.0;
+        w.env.tap_frozen = false;
+        w.env.washer_broken = false;
+        at(&mut w, 8.0, 10.0, 0.0, -0.8);
+        frames(&mut w, T_WASHER, 60, Input { use_: true, ..Default::default() });
+        assert!(w.prompt.starts_with("Below freezing"), "{}", w.prompt);
+        assert!(tips(&mut w).contains(&"wash_cold".to_string()));
+        let aim = w.aim_ground(w.eye(), w.look_dir(), 9.0).unwrap();
+        at(&mut w, aim.x, aim.y, 0.0, 0.0);
+        w.x.slipped = 0.0;
+        frames(&mut w, 0, 30 * 20, Input::default());
+        assert!(w.x.slipped > 0.0, "slipped on the frozen rinse water");
+        assert!(tips(&mut w).contains(&"black_ice".to_string()));
+        // a crabgrass clump in the lawn comes out by hand
+        let c = crate::soil::cell(30.0, 40.0).unwrap();
+        (w.soil.weed[c], w.soil.weed_d[c]) = (3, 0.5);
+        at(&mut w, 29.0, 40.0, 0.0, 0.0);
+        press(&mut w, 0, E);
+        assert!(w.soil.weed_d[c] < 0.5, "pulled by hand");
+        // a frozen tap: E with a kettle thaws it
+        w.env.tap_frozen = true;
+        at(&mut w, TAP3.x - 1.0, TAP3.z, 0.0, 0.0);
+        press(&mut w, 0, E);
+        assert!(!w.env.tap_frozen, "the kettle thawed it");
     }
 
     #[test]
@@ -938,5 +1040,49 @@ mod tests {
         for k in ["worn", "bulb", "pests", "bed_dry", "gh_dry", "gh_cold", "mildew", "panes", "stale_fuel", "hole", "find", "basket"] {
             assert!(!got.iter().any(|g| g == k), "{k} at the start: {got:?}");
         }
+        // two quiet winter days with the greenhouse shut: damp, but far too cold for mildew
+        let mut w = world_on(15);
+        hours(&mut w, 48.0);
+        assert!(w.x.garden.gh.mildew < 0.1 && !tips(&mut w).contains(&"mildew".to_string()), "mildew in a freezing greenhouse ({})", w.x.garden.gh.mildew);
+    }
+
+    /// Fungicide, weedkiller, turf and bagged compost each do what the tips say.
+    #[test]
+    fn lawn_treatments_and_turf() {
+        let mut w = world_on(150);
+        // the fairy ring: the tip, then fungicide through the spreader clears it
+        let ring = (0..w.soil.fungus.len()).find(|&i| w.soil.fungus[i] > 0.5).expect("fairy ring");
+        let c = crate::soil::centre(ring);
+        at(&mut w, c.x, c.y, 0.0, -0.6);
+        assert!(earned(&mut w, "fungus"));
+        w.x.eco.add("fungicide", 1.0);
+        w.x.spread_mode = 6;
+        at(&mut w, c.x - 1.4, c.y, 0.0, -0.6); // the spreader throws 1.4 m ahead
+        frames(&mut w, T_SALT, 30 * 6, Input { use_: true, ..Default::default() });
+        assert!(w.soil.fungus[ring] < 0.2, "fungicide ({})", w.soil.fungus[ring]);
+        // dandelions: weedkiller takes them
+        let i = crate::soil::cell(30.0, 40.0).unwrap();
+        (w.soil.weed[i], w.soil.weed_d[i]) = (1, 0.8);
+        at(&mut w, 30.0, 40.0, 0.0, -0.6);
+        assert!(earned(&mut w, "lawn_weeds"));
+        w.x.eco.add("herbicide", 1.0);
+        w.x.spread_mode = 7;
+        at(&mut w, 28.6, 40.0, 0.0, -0.6);
+        frames(&mut w, T_SALT, 30 * 6, Input { use_: true, ..Default::default() });
+        assert_eq!(w.soil.weed[i], 0, "weedkiller");
+        // turf in the shed: a filled hole is green at once
+        w.x.eco.add("turf", 2.0);
+        at(&mut w, 30.0, 45.0, 0.0, -0.75);
+        frames(&mut w, T_SPADE, 30 * 8, Input { use_: true, ..Default::default() });
+        assert!(w.dig.is_some());
+        frames(&mut w, T_SPADE, 1, Input { adjust: 1, ..Default::default() });
+        frames(&mut w, T_SPADE, 30 * 30, Input { use_: true, ..Default::default() });
+        assert!(w.dig.is_none() && w.x.eco.count("turf") < 0.5, "turf used");
+        let t = w.turf.cell(31.7, 45.0).unwrap();
+        assert!(w.turf.h[t] >= 40.0 && w.turf.health[t] > 0.7, "turfed: {} mm, {}", w.turf.h[t], w.turf.health[t]);
+        // a buried object holds the frost: its cells carry the frost flag until it's dug out
+        let slot = crate::soil::cell(52.0, 26.0).unwrap();
+        let tc = w.turf.cell(52.0, 26.0).unwrap();
+        assert!(w.soil.cause[slot] == crate::soil::C_OBJECT && w.turf.kind[tc] & crate::env::B_PATH != 0, "frost mark over the seed box");
     }
 }

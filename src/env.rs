@@ -46,6 +46,8 @@ pub struct Debris {
 
 /// Coarse shelter grid (50 cm) for drift deposition
 const SH_W: usize = 270;
+/// m³ of snow per cm of depth in one 10 cm cell
+pub const CELL_M3: f32 = 1e-4;
 const SH_H: usize = 120;
 
 pub struct Env {
@@ -184,40 +186,75 @@ impl Env {
         }
         Self::mark(&mut self.snow_dirty, [0, 0, TW, TH]);
     }
-    /// Shovel a strip: snow moves to the side (mass is conserved, so piles grow along the path).
-    pub fn shovel(&mut self, a: Vec2, b: Vec2, half_w: f32) -> f32 {
+    /// Push the shovel blade from `a` to `b` (half-width `half_w` m). The blade lifts what it passes over until
+    /// it holds `room` m³; past that it ploughs, and the excess rolls off both ends of the blade into windrows.
+    /// A blade skims, so a thin skin (~0.5 cm) stays behind for grit to deal with. Returns m³ picked up.
+    pub fn scoop(&mut self, a: Vec2, b: Vec2, half_w: f32, mut room: f32) -> f32 {
         let d = b - a;
         if d.length_squared() < 1e-6 {
             return 0.0;
         }
-        let side = Vec2::new(-d.y, d.x).normalize() * 0.7;
+        let side = Vec2::new(-d.y, d.x).normalize() * (half_w + 0.12);
         let (lo, hi) = (a.min(b) - half_w, a.max(b) + half_w);
         let c = |v: f32, n: usize| ((v * 10.0).max(0.0) as usize).min(n);
         let (x0, x1, z0, z1) = (c(lo.x, TW), c(hi.x + 0.1, TW), c(lo.y, TH), c(hi.y + 0.1, TH));
-        let mut moved = 0.0;
+        let mut got = 0.0;
+        let mut spill = [0.0f32; 2];
         for z in z0..z1 {
             for x in x0..x1 {
                 let p = Vec2::new(x as f32 + 0.5, z as f32 + 0.5) / 10.0;
                 let t = ((p - a).dot(d) / d.length_squared()).clamp(0.0, 1.0);
-                if p.distance(a + d * t) > half_w {
+                let q = p - (a + d * t);
+                if q.length() > half_w {
                     continue;
                 }
                 let i = z * TW + x;
-                let take = self.snow[i] * 0.85;
+                let take = (self.snow[i] - 0.5).max(0.0);
+                if take <= 0.0 {
+                    continue;
+                }
                 self.snow[i] -= take;
-                moved += take;
-                let q = p + side;
-                let (qx, qz) = ((q.x * 10.0) as i32, (q.y * 10.0) as i32);
-                for (ox, oz) in [(0, 0), (1, 0), (0, 1), (-1, 0), (0, -1)] {
-                    let (px, pz) = (qx + ox, qz + oz);
-                    if px >= 0 && pz >= 0 && (px as usize) < TW && (pz as usize) < TH {
-                        self.snow[pz as usize * TW + px as usize] += take / 5.0;
-                    }
+                let v = take * CELL_M3;
+                let keep = v.min(room);
+                room -= keep;
+                got += keep;
+                spill[(q.dot(side) > 0.0) as usize] += v - keep;
+            }
+        }
+        // what the full blade can't hold rolls off its ends along the stroke
+        for (k, s) in spill.into_iter().enumerate() {
+            if s > 0.0 {
+                let sgn = if k == 1 { 1.0 } else { -1.0 };
+                for j in 0..4 {
+                    self.dump(a + d * (j as f32 + 0.5) / 4.0 + side * sgn, 0.15, s / 4.0);
                 }
             }
         }
-        Self::mark(&mut self.snow_dirty, [x0.saturating_sub(10), z0.saturating_sub(10), (x1 + 10).min(TW), (z1 + 10).min(TH)]);
-        moved
+        Self::mark(&mut self.snow_dirty, [x0.saturating_sub(6), z0.saturating_sub(6), (x1 + 6).min(TW), (z1 + 6).min(TH)]);
+        got
+    }
+    /// Drop `vol` m³ of snow as a rounded heap of radius `r` m around `c` (a thrown shovelful, or a windrow).
+    pub fn dump(&mut self, c: Vec2, r: f32, vol: f32) {
+        let n = (r * 10.0).ceil() as i32;
+        let (cx, cz) = ((c.x * 10.0) as i32, (c.y * 10.0) as i32);
+        let mut cells = vec![];
+        let mut wsum = 0.0;
+        for dz in -n..=n {
+            for dx in -n..=n {
+                let (x, z) = (cx + dx, cz + dz);
+                let p = Vec2::new(x as f32 + 0.5, z as f32 + 0.5) / 10.0;
+                let w = 1.0 - p.distance(c) / (r + 0.05);
+                if w > 0.0 && x >= 0 && z >= 0 && (x as usize) < TW && (z as usize) < TH && kind_at(p.x, p.y) != BUILT {
+                    cells.push((z as usize * TW + x as usize, w));
+                    wsum += w;
+                }
+            }
+        }
+        for (i, w) in &cells {
+            self.snow[*i] += vol / CELL_M3 * w / wsum.max(1e-6);
+        }
+        let k = (n + 2) as usize;
+        Self::mark(&mut self.snow_dirty, [(cx.max(0) as usize).saturating_sub(k), (cz.max(0) as usize).saturating_sub(k), (cx.max(0) as usize + k).min(TW), (cz.max(0) as usize + k).min(TH)]);
     }
     /// Broadcast grit/salt around `c`.
     pub fn spread_salt(&mut self, c: Vec2, r: f32, amount: f32) {
